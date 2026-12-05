@@ -73,6 +73,9 @@ jobs:
         with:
           path: bokheim
           ref: ${{ inputs.source_commit || github.sha }}
+      - name: Link application source for sibling path dependencies
+        working-directory: ${{ github.workspace }}
+        run: ln -s bokheim Html-Prototype
       - name: Check out packaging tools
         uses: actions/checkout@v6
         with:
