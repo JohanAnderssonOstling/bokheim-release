@@ -65,12 +65,8 @@ jobs:
       - name: Check out Bokheim
         uses: actions/checkout@v6
         with:
-          path: bokheim
+          path: Html-Prototype
           ref: ${{ inputs.source_commit || github.sha }}
-
-      - name: Link application source for sibling path dependencies
-        shell: pwsh
-        run: New-Item -ItemType Junction -Path Html-Prototype -Target (Join-Path $env:GITHUB_WORKSPACE 'bokheim')
 
       - name: Check out release configuration
         uses: actions/checkout@v6
@@ -92,7 +88,7 @@ jobs:
         run: |
           import os, subprocess, sys
           from pathlib import Path
-          source = Path(os.environ['GITHUB_WORKSPACE']) / 'bokheim'
+          source = Path(os.environ['GITHUB_WORKSPACE']) / 'Html-Prototype'
           subprocess.run([sys.executable, str(source / 'scripts/ci/release_config.py'), '--github-env'], check=True)
       - name: Check out GPUI-Fork
         uses: actions/checkout@v6
@@ -122,7 +118,7 @@ jobs:
           rustup default $env:RUST_VERSION
 
       - name: Fetch locked release dependencies
-        working-directory: bokheim
+        working-directory: Html-Prototype
         shell: pwsh
         run: cargo fetch --locked
 
@@ -131,12 +127,12 @@ jobs:
         with:
           prefix-key: bokheim-windows-v1
           shared-key: desktop-windows-x86-64
-          workspaces: bokheim -> target
+          workspaces: Html-Prototype -> target
           cache-on-failure: true
           cache-workspace-crates: true
 
       - name: Prepare native speech libraries
-        working-directory: bokheim
+        working-directory: Html-Prototype
         shell: python {0}
         run: |
           import os, platform, tarfile, tomllib, urllib.request
@@ -163,7 +159,7 @@ jobs:
           print(f'Prepared native speech libraries: {lib}')
 
       - name: Read and check desktop version
-        working-directory: bokheim
+        working-directory: Html-Prototype
         shell: pwsh
         run: |
           $line = Select-String -Path "apps/desktop-gpui/Cargo.toml" -Pattern '^version = "([^"]+)"' | Select-Object -First 1
@@ -174,7 +170,7 @@ jobs:
           }
 
       - name: Verify the desktop dependency graph is GPUI-only
-        working-directory: bokheim
+        working-directory: Html-Prototype
         shell: pwsh
         run: |
           $tree = cargo tree -p desktop-gpui --no-default-features --features desktop
@@ -184,12 +180,12 @@ jobs:
           }
 
       - name: Prepare PDFium inputs
-        working-directory: bokheim
+        working-directory: Html-Prototype
         shell: pwsh
         run: python shared/pdfium/prepare.py --target x86_64-pc-windows-msvc
 
       - name: Build GPUI desktop release
-        working-directory: bokheim
+        working-directory: Html-Prototype
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -207,16 +203,16 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: bokheim-windows-build-timings
-          path: bokheim/target/cargo-timings/*.html
+          path: Html-Prototype/target/cargo-timings/*.html
           if-no-files-found: ignore
 
       - name: Stage speech runtime assets
-        working-directory: bokheim
+        working-directory: Html-Prototype
         shell: pwsh
         run: python apps/reader/crates/speech/prepare.py --voice all --dest target/release/tts
 
       - name: Build Windows installer
-        working-directory: bokheim
+        working-directory: Html-Prototype
         shell: pwsh
         run: |
           $installer = "Bokheim-Windows-x86_64-Setup.exe"
@@ -237,21 +233,21 @@ jobs:
           "$hash  $installer" | Out-File -FilePath "release/$installer.sha256" -Encoding ascii
 
       - name: Package complete Windows update and portable app
-        working-directory: bokheim
+        working-directory: Html-Prototype
         shell: pwsh
         run: |
           python apps/desktop-gpui/windows/package-update.py --binary target/release/bokheim.exe --icon apps/ui/design-tokens/assets/icon/favicon.ico --output release/Bokheim-Windows-x86_64-Update.zip --portable-output release/Bokheim-Windows-x86_64-Portable.zip
           if ($LASTEXITCODE -ne 0) { throw "Windows update packaging failed" }
 
       - name: Build single-file Windows app
-        working-directory: bokheim
+        working-directory: Html-Prototype
         shell: pwsh
         run: |
           python apps/desktop-gpui/windows/package-standalone.py --archive release/Bokheim-Windows-x86_64-Portable.zip --output release/Bokheim-Windows-x86_64-Standalone.exe
           if ($LASTEXITCODE -ne 0) { throw "Standalone executable packaging failed" }
 
       - name: Verify portable Windows runtime and update metadata
-        working-directory: bokheim
+        working-directory: Html-Prototype
         shell: pwsh
         run: |
           $probe = Join-Path $env:RUNNER_TEMP "windows-update-probe"
@@ -274,7 +270,7 @@ jobs:
           $info | Set-Content -Encoding utf8 "release/update-info-windows-x86_64-zip.json"
 
       - name: Verify Windows installer
-        working-directory: bokheim
+        working-directory: Html-Prototype
         shell: pwsh
         run: |
           $installer = "release/Bokheim-Windows-x86_64-Setup.exe"
@@ -287,7 +283,7 @@ jobs:
           }
 
       - name: Record verified Windows artifacts
-        working-directory: bokheim
+        working-directory: Html-Prototype
         shell: pwsh
         run: python scripts/ci/release_artifacts.py record windows --directory release --repository "${{ github.repository }}"
 
@@ -295,7 +291,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: bokheim-desktop-windows-x86-64
-          path: bokheim/release/*
+          path: Html-Prototype/release/*
           if-no-files-found: error
 
       - name: Retain compiled Windows inputs after a packaging failure
@@ -304,12 +300,12 @@ jobs:
         with:
           name: bokheim-windows-compiled-inputs
           path: |
-            bokheim/target/release/bokheim.exe
-            bokheim/target/release/bokheim-browser.exe
-            bokheim/target/release/taxonomy.sqlite3
-            bokheim/target/release/taxonomy.digest
-            bokheim/target/release/build/subject-projection*/**
-            bokheim/target/release/fonts/**
+            Html-Prototype/target/release/bokheim.exe
+            Html-Prototype/target/release/bokheim-browser.exe
+            Html-Prototype/target/release/taxonomy.sqlite3
+            Html-Prototype/target/release/taxonomy.digest
+            Html-Prototype/target/release/build/subject-projection*/**
+            Html-Prototype/target/release/fonts/**
           if-no-files-found: ignore
 
 

@@ -45,7 +45,7 @@ env:
   CARGO_TERM_COLOR: always
   RUSTC_BOOTSTRAP: "1"
   MACOSX_DEPLOYMENT_TARGET: "13.0"
-  BOKHEIM_PACKAGE_SOURCE_ROOT: ${{ github.workspace }}/bokheim
+  BOKHEIM_PACKAGE_SOURCE_ROOT: ${{ github.workspace }}/Html-Prototype
   RELEASE_REPOSITORY: JohanAnderssonOstling/bokheim-release
 
 jobs:
@@ -67,15 +67,12 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: bokheim
+        working-directory: Html-Prototype
     steps:
       - uses: actions/checkout@v6
         with:
-          path: bokheim
+          path: Html-Prototype
           ref: ${{ inputs.source_commit || github.sha }}
-      - name: Link application source for sibling path dependencies
-        working-directory: ${{ github.workspace }}
-        run: ln -s bokheim Html-Prototype
       - name: Check out packaging tools
         uses: actions/checkout@v6
         with:
@@ -97,7 +94,7 @@ jobs:
         run: |
           import os, subprocess, sys
           from pathlib import Path
-          source = Path(os.environ['GITHUB_WORKSPACE']) / 'bokheim'
+          source = Path(os.environ['GITHUB_WORKSPACE']) / 'Html-Prototype'
           subprocess.run([sys.executable, str(source / 'scripts/ci/release_config.py'), '--github-env'], check=True)
       - uses: actions/checkout@v6
         with:
@@ -131,7 +128,7 @@ jobs:
         with:
           prefix-key: bokheim-macos-v1
           shared-key: desktop-macos-${{ matrix.arch }}
-          workspaces: bokheim -> target
+          workspaces: Html-Prototype -> target
           cache-on-failure: true
           cache-workspace-crates: true
       - name: Prepare native speech libraries
@@ -189,7 +186,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: bokheim-macos-${{ matrix.arch }}-build-timings
-          path: bokheim/target/cargo-timings/*.html
+          path: Html-Prototype/target/cargo-timings/*.html
           if-no-files-found: ignore
       - name: Stage runtime assets
         run: |
@@ -212,12 +209,12 @@ jobs:
         with:
           name: bokheim-macos-${{ matrix.arch }}-compiled-inputs
           path: |
-            bokheim/target/${{ matrix.target }}/release/bokheim
-            bokheim/target/${{ matrix.target }}/release/bokheim-browser
-            bokheim/target/${{ matrix.target }}/release/taxonomy.sqlite3
-            bokheim/target/${{ matrix.target }}/release/taxonomy.digest
-            bokheim/target/${{ matrix.target }}/release/build/subject-projection*/**
-            bokheim/target/${{ matrix.target }}/release/fonts/**
+            Html-Prototype/target/${{ matrix.target }}/release/bokheim
+            Html-Prototype/target/${{ matrix.target }}/release/bokheim-browser
+            Html-Prototype/target/${{ matrix.target }}/release/taxonomy.sqlite3
+            Html-Prototype/target/${{ matrix.target }}/release/taxonomy.digest
+            Html-Prototype/target/${{ matrix.target }}/release/build/subject-projection*/**
+            Html-Prototype/target/${{ matrix.target }}/release/fonts/**
           if-no-files-found: ignore
 
   universal:
@@ -233,11 +230,11 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: bokheim
+        working-directory: Html-Prototype
     steps:
       - uses: actions/checkout@v6
         with:
-          path: bokheim
+          path: Html-Prototype
           ref: ${{ inputs.source_commit || github.sha }}
       - name: Check out packaging tools
         uses: actions/checkout@v6
