@@ -68,6 +68,10 @@ jobs:
           path: bokheim
           ref: ${{ inputs.source_commit || github.sha }}
 
+      - name: Link application source for sibling path dependencies
+        shell: pwsh
+        run: New-Item -ItemType Junction -Path Html-Prototype -Target bokheim
+
       - name: Check out release configuration
         uses: actions/checkout@v6
         with:
