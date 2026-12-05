@@ -70,7 +70,7 @@ jobs:
 
       - name: Link application source for sibling path dependencies
         shell: pwsh
-        run: New-Item -ItemType Junction -Path Html-Prototype -Target bokheim
+        run: New-Item -ItemType Junction -Path Html-Prototype -Target (Join-Path $env:GITHUB_WORKSPACE 'bokheim')
 
       - name: Check out release configuration
         uses: actions/checkout@v6
