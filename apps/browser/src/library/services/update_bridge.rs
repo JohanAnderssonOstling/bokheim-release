@@ -140,8 +140,8 @@ impl LibraryUpdateBridge {
     }
 
     fn apply(&mut self, batch: UpdateBatch, cx: &mut Context<Self>) {
-        let UpdateBatch { contents, file_actions, covers, downloads, download_failures, thumbnail_failure, scanning } = batch;
-        let has_failures = !download_failures.is_empty() || thumbnail_failure.is_some();
+        let UpdateBatch { contents, file_actions, covers, downloads, download_failures, thumbnail_failure, scanning, scan_failure } = batch;
+        let has_failures = !download_failures.is_empty() || thumbnail_failure.is_some() || scan_failure.is_some();
         if has_failures {
             let owner = cx.entity_id();
             // Feedback and state share one UI update, owned by the session
@@ -158,6 +158,16 @@ impl LibraryUpdateBridge {
                         _ => text!(browse::cover_generation_failed),
                     };
                     notify_error("thumbnail-error", message, window, cx);
+                }
+                if let Some((failure, full_storage_path)) = scan_failure {
+                    let message = match (failure, full_storage_path) {
+                        (Some(Failure::StorageFull), Some(path)) => text!(browse::scan_storage_full_at).replace("{path}", &path),
+                        (Some(Failure::StorageFull), None) => text!(browse::scan_storage_full).to_owned(),
+                        (Some(Failure::ReadOnlyStorage | Failure::PermissionDenied), _) => text!(browse::scan_storage_not_writable).to_owned(),
+                        (Some(Failure::LibraryFolderUnavailable), _) => text!(browse::scan_storage_unavailable).to_owned(),
+                        _ => text!(browse::scan_failed).to_owned(),
+                    };
+                    notify_error("library-scan-error", message, window, cx);
                 }
             });
             if shown.is_none() && has_failures {
@@ -180,6 +190,7 @@ impl LibraryUpdateBridge {
         if contents {
             cx.emit(LibraryContentsChanged);
         }
+        crate::library::widgets::forget_missing_covers(&covers, cx);
         for book_id in covers {
             if let Some(source) = self.book_events.get(&book_id).and_then(WeakEntity::upgrade) {
                 source.update(cx, |_, cx| cx.emit(()));
@@ -204,6 +215,7 @@ struct UpdateBatch {
     download_failures: Vec<(BookId, Option<ui_components::Failure>)>,
     thumbnail_failure: Option<Option<Failure>>,
     scanning: bool,
+    scan_failure: Option<(Option<Failure>, Option<String>)>,
 }
 
 impl UpdateBatch {
@@ -223,6 +235,7 @@ impl UpdateBatch {
                 self.download_failures.push((book_id, failure));
             }
             LibraryUpdate::Scanning(_) => self.scanning = true,
+            LibraryUpdate::ScanFailed { failure, full_storage_path } => self.scan_failure = Some((failure, full_storage_path)),
         }
     }
 }

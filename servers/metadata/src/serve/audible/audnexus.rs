@@ -1,4 +1,5 @@
 //! Audnexus normalizes Audible data; it is not independent recording evidence.
+use super::parsing::{parse_chapter_tree, ChapterFormat};
 use super::*;
 
 impl AudibleClient {
@@ -28,7 +29,6 @@ impl AudibleClient {
         let key = url.to_string();
         if let Some(cache) = &self.persistent {
             if let Some(bytes) = cache.get(&key).await? {
-                tracing::debug!(url = %key, "using persisted Audnexus response");
                 return Ok((key, bytes, true));
             }
         }
@@ -70,34 +70,9 @@ fn parse_timeline(value: &Value, region: &str, asin: &str) -> Result<(Vec<Audiob
     if value.get("isAccurate").and_then(Value::as_bool) != Some(true) {
         return Err("Audnexus chapter timing is not verified accurate".into());
     }
-    let duration = value.get("runtimeLengthMs").and_then(Value::as_u64).ok_or("Audnexus precise runtime missing")?;
-    fn nodes(value: &Value, depth: usize, count: &mut usize) -> Result<Value, String> {
-        if depth > 32 {
-            return Err("Audnexus chapter tree exceeds depth limit".into());
-        }
-        let input = value.as_array().ok_or("Audnexus chapter list missing")?;
-        let mut output = Vec::new();
-        for node in input {
-            *count += 1;
-            if *count > 10_000 {
-                return Err("Audnexus chapter tree exceeds size limit".into());
-            }
-            let mut normalized = serde_json::json!({
-                "title": node.get("title"),
-                "length_ms": node.get("lengthMs"),
-                "start_offset_ms": node.get("startOffsetMs"),
-            });
-            if let Some(children) = node.get("chapters") {
-                normalized["chapters"] = nodes(children, depth + 1, count)?;
-            }
-            output.push(normalized);
-        }
-        Ok(Value::Array(output))
-    }
-    let chapters = nodes(value.get("chapters").ok_or("Audnexus chapters missing")?, 0, &mut 0)?;
-    parse_chapters(&serde_json::json!({"content_metadata":{"chapter_info":{
-        "runtime_length_ms":duration, "chapters":chapters
-    }}}))
+    let runtime = value.get("runtimeLengthMs").filter(|runtime| runtime.as_u64().is_some()).ok_or("Audnexus precise runtime missing")?;
+    let roots = value.get("chapters").ok_or("Audnexus chapters missing")?.as_array().ok_or("Audnexus chapter list missing")?;
+    parse_chapter_tree(roots, Some(runtime), ChapterFormat::Audnexus)
 }
 
 #[cfg(test)]

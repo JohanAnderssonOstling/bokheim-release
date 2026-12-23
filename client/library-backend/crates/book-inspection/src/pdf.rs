@@ -13,7 +13,6 @@ use std::error::Error;
 use std::io::SeekFrom;
 use std::io::{Read, Seek};
 use std::path::Path;
-use std::time::Instant;
 
 const DC: &str = "http://purl.org/dc/elements/1.1/";
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
@@ -85,13 +84,9 @@ fn declared_metadata(source_name: &Path, reader: &mut (impl Read + Seek)) -> Ins
 pub fn prepare_pdf_metadata(source_name: &Path, reader: impl Read + Seek) -> (Option<PdfSourceIdentity>, BookRecord) {
     // Preserve page evidence even when the metadata-only parser cannot handle
     // the document's cross-reference variant.
-    let started = pdf_profile_start();
     let mut identity = None;
     let document = pdf_range_reader::metadata_with_root(reader, |document| identity = crate::pdf_source_identity::from_document(document));
-    profile_pdf_phase("declared_document_read", 0, started);
-    let started = pdf_profile_start();
     let inspected = document.and_then(|document| inspect_pdf_document(source_name, document)).unwrap_or_else(|_| InspectedPdf { metadata: fallback_metadata(source_name) });
-    profile_pdf_phase("declared_metadata_parse", 0, started);
     (identity, inspected.metadata)
 }
 
@@ -118,20 +113,15 @@ impl PdfPageEvidence {
         // visited first, preserving identifier and classification precedence.
         self.evidence.sort_by_key(|(page, _)| *page);
         let evidence: Vec<_> = self.evidence.into_iter().map(|(_, section)| section).collect();
-        let started = pdf_profile_start();
         crate::evidence::apply_evidence(&mut self.inspected.metadata, &evidence, "pdf");
         self.inspected.metadata.book.identifiers.extend(self.original_ids);
-        profile_pdf_phase("evidence_apply", 0, started);
         self.inspected
     }
 }
 
 impl PdfPageTextVisitor for PdfPageEvidence {
     fn visit(&mut self, page: usize, text: String) -> PdfResult<bool> {
-        let started = pdf_profile_start();
         let section = crate::evidence::try_inspect_section(&self.inspected.metadata, &format!("pdf:page:{page}"), &text)?;
-        profile_pdf_phase("page_evidence_parse", page, started);
-        log::debug!(target: "library_pdf_profile", "{}", serde_json::json!({"event":"pdf_page_evidence", "page":page, "text_bytes":text.len(), "evidence":section}));
         // A checksum-valid ISBN from page text is enough to finish the
         // evidence search. Keep any classification found on this or prior
         // pages; declared/filename ISBNs alone do not skip the page search.
@@ -139,16 +129,6 @@ impl PdfPageTextVisitor for PdfPageEvidence {
         self.progress.observe(&section);
         self.evidence.push((page, section));
         Ok(!found_isbn && !self.progress.complete())
-    }
-}
-
-fn pdf_profile_start() -> Option<Instant> {
-    log::log_enabled!(target: "library_pdf_profile", log::Level::Debug).then(Instant::now)
-}
-
-fn profile_pdf_phase(stage: &str, page: usize, started: Option<Instant>) {
-    if let Some(started) = started {
-        log::debug!(target: "library_pdf_profile", "{}", serde_json::json!({"event":"pdf_phase", "stage":stage, "page":page, "elapsed_ns":started.elapsed().as_nanos()}));
     }
 }
 
@@ -502,8 +482,11 @@ mod tests {
             ("Www.Yutou.Org", &[]),
             ("Administrator", &[]),
             ("Microsoft Word", &[]),
+            // A tool name inside a person's name is not that tool.
+            ("Wordsworth, William", &["William Wordsworth"]),
             ("Yakobson, Alexander, Gat, Azar", &["Yakobson, Alexander, Gat, Azar"]),
-            ("Russ Cox, Frans Kaashoek, Robert Morris", &["Russ Cox, Frans Kaashoek, Robert Morris"]),
+            ("Russ Cox, Frans Kaashoek, Robert Morris", &["Russ Cox", "Frans Kaashoek", "Robert Morris"]),
+            ("de la Cruz, Juan Pablo", &["Juan Pablo de la Cruz"]),
             ("Fred C. Piper (Author), Sean Murphy (Author)", &["Fred C. Piper", "Sean Murphy"]),
             ("Piper, Fred C. (Author), Murphy, Sean (Author)", &["Fred C. Piper", "Sean Murphy"]),
             ("Boyer, Paul S.(Author)", &["Paul S. Boyer"]),

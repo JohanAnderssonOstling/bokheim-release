@@ -1,8 +1,8 @@
 use super::core::{checkpoint_records, completed_phase};
-use crate::{
-    BufRead, BufReader, Connection, DeserializeOwned, File, IndexedParallelIterator, IntoParallelIterator, MetadataError, MultiGzDecoder, OPEN_LIBRARY_CHECKPOINT_RECORDS, PIPELINE_BUFFERED_BATCHES, PIPELINE_PARSE_RECORDS, ParallelIterator,
-    Path, error, mpsc, params, thread,
+use crate::build::{
+    mpsc, thread, BufRead, BufReader, DeserializeOwned, File, IndexedParallelIterator, IntoParallelIterator, MultiGzDecoder, ParallelIterator, OPEN_LIBRARY_CHECKPOINT_RECORDS, PIPELINE_BUFFERED_BATCHES, PIPELINE_PARSE_RECORDS,
 };
+use crate::{error, params, Connection, MetadataError, Path};
 
 struct RawJsonBatch {
     end_count: usize,

@@ -134,10 +134,10 @@ impl LibraryResources {
                 });
             }
         }
-        let source = describe_remote_file(&self.http_client, &self.account, self.id, hash).await?.0;
+        let (source, archive_prefix) = describe_remote_file(&self.http_client, &self.account, self.id, hash).await?;
         let archive_length = source.length;
         let access = RemoteBookAccess::new(self.http_client.clone(), self.account.clone(), self.id, source);
-        let archive = book_access::remote_file::native_reader(archive_length, Vec::new(), access.clone().fetch())?;
+        let archive = book_access::remote_file::native_reader(archive_length, archive_prefix, access.clone().fetch())?;
         let member = client_platform_runtime::executor::run_blocking(move || audiobook_archive::archived_track(archive, index)).await??;
         if member.name != track.name || member.length != track.length || member.offset.checked_add(member.length).is_none_or(|end| end > archive_length) {
             return Err(LibraryError::from("remote audiobook track differs from its metadata"));

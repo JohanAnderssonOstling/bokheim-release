@@ -96,6 +96,13 @@ impl ImageLoader for BookImageLoader {
     }
 }
 
+/// Where a library text hit opens, and the passage to mark there.
+pub struct TextHit {
+    pub open_at: String,
+    /// Publication CFI range and text; absent when the passage has no source address.
+    pub passage: Option<(String, String)>,
+}
+
 impl BookSource {
     pub fn new(content: ReadingBook) -> Self {
         Self::from_shared(Arc::new(content))
@@ -133,13 +140,39 @@ impl BookSource {
         BookLocation::Epub(EpubCfi::new(cfi, scope))
     }
 
-    pub fn text_search_cfi(&self, target: &book_model::BookTextTarget) -> Option<String> {
+    /// Where to open a library text hit, and the passage to mark there. The
+    /// document is read once, and every position is found from an interval
+    /// rather than a single character, because inserted block-boundary spaces
+    /// have no source address while any interval of real text does.
+    pub fn text_hit(&self, target: &book_model::BookTextTarget, lead_in: usize) -> Option<TextHit> {
         let document = self.document_uris().iter().position(|uri| uri == &target.document)?;
         let (source, syntax) = html_parse::read_document_source(self.provider.as_ref(), &target.document).ok()?;
         let parsed = html_parse::parse_document(&source, syntax).ok()?;
         let index = html_parse::DocumentTextIndex::from_parsed(&parsed).ok()?;
-        let source = index.source_position_in(target.character_offset..target.character_offset.checked_add(1)?)?;
-        self.cfi.to_publication(&skrift_column_paginator::cfi::generate_cfi_from_source_position(document, &source))
+        let end = target.highlight.end.min(index.character_count());
+        let start = target.highlight.start.min(end);
+        let open = index.source_position_in(start.saturating_sub(lead_in)..end)?;
+        let open_at = self.cfi.to_publication(&skrift_column_paginator::cfi::generate_cfi_from_source_position(document, &open))?;
+        Some(TextHit { open_at, passage: self.passage_range(document, &index, start, end) })
+    }
+
+    /// The publication CFI range and text of `start..end` in the document text.
+    fn passage_range(&self, document: usize, index: &html_parse::DocumentTextIndex, start: usize, end: usize) -> Option<(String, String)> {
+        let first = index.source_position_in(start..end)?;
+        // Inserted block-boundary spaces have no source address; end at the last character that has one.
+        let (end, last) = (start + 1..=end).rev().take(16).find_map(|end| Some((end, index.source_position_in(end - 1..end)?)))?;
+        let from = skrift_column_paginator::cfi::generate_cfi_from_source_position(document, &first);
+        let last_path = last.element_steps().iter().map(|step| format!("/{step}")).collect::<String>();
+        let last_character = index.text_range(end - 1..end)?.chars().next()?;
+        let to = format!("{last_path}/{}:{}", last.text_step(), last.utf16_offset() + last_character.len_utf16());
+        // Share the path to the common ancestor: `epubcfi(prefix!base,/from,/to)`.
+        let (prefix, from) = from.strip_suffix(')')?.split_once('!')?;
+        let from_parts = from.split('/').filter(|part| !part.is_empty()).collect::<Vec<_>>();
+        let to_parts = to.split('/').filter(|part| !part.is_empty()).collect::<Vec<_>>();
+        let common = from_parts.iter().zip(&to_parts).take(from_parts.len().min(to_parts.len()).saturating_sub(1)).take_while(|(left, right)| left == right).count();
+        let base = if common == 0 { String::new() } else { format!("/{}", from_parts[..common].join("/")) };
+        let range = format!("{prefix}!{base},/{},/{})", from_parts[common..].join("/"), to_parts[common..].join("/"));
+        Some((self.cfi.to_publication(&range)?, index.text_range(start..end)?.to_owned()))
     }
 
     pub fn annotation_anchor(&self, cfi: String) -> AnnotationAnchor {

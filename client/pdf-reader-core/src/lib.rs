@@ -27,7 +27,6 @@ use std::io::{Read, Seek};
 use std::mem::{size_of, size_of_val};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
 
 mod annotations;
 mod metadata;
@@ -336,30 +335,17 @@ fn visit_document_page_text(document: &runtime::Document, pages: &[usize], max_t
     let count = document.pages().len() as usize;
     for &number in pages.iter().filter(|&&number| number > 0 && number <= count) {
         let index = number - 1;
-        let started = pdf_profile_start();
         let page = document.pages().get(index as i32).map_err(|e| PdfError::from_error(&e))?;
-        profile_pdf_phase("page_load", index + 1, started);
-        let started = pdf_profile_start();
         let text = page.text().map_err(|e| PdfError::from_error(&e))?;
-        profile_pdf_phase("text_page_load", index + 1, started);
-        let started = pdf_profile_start();
-        let length = text.len() as usize;
-        profile_pdf_phase("text_character_count", index + 1, started);
-        if length > max_text_bytes {
+        if text.len() as usize > max_text_bytes {
             continue;
         }
         // Respect offset crop/media boxes just as character selection does,
         // without fetching Unicode and two bounds for every character.
-        let started = pdf_profile_start();
         let value = text.inside_rect(PdfPageCoordinates::new(&page).bounds);
-        profile_pdf_phase("text_extract", index + 1, started);
-        let started = pdf_profile_start();
         let value = value.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
-        profile_pdf_phase("text_normalize", index + 1, started);
-        let started = pdf_profile_start();
         drop(text);
         drop(page);
-        profile_pdf_phase("page_close", index + 1, started);
         if value.len() <= max_text_bytes && !visitor.visit(number, value)? {
             break;
         }
@@ -385,20 +371,7 @@ pub fn inspect_page_images(reader: impl Read + Seek + Send + 'static, pages: &[u
 
 // Both native and WASM keep a seekable source alive for on-demand reads.
 fn load_document(reader: impl Read + Seek + 'static) -> PdfResult<runtime::Document> {
-    let started = pdf_profile_start();
-    let result = shared_pdfium()?.load_pdf_from_reader(PdfiumExactReader::new(reader), None).map_err(|error| PdfError::from_error(&error));
-    profile_pdf_phase("document_open", 0, started);
-    result
-}
-
-fn pdf_profile_start() -> Option<Instant> {
-    log::log_enabled!(target: "library_pdf_profile", log::Level::Debug).then(Instant::now)
-}
-
-fn profile_pdf_phase(stage: &str, page: usize, started: Option<Instant>) {
-    if let Some(started) = started {
-        log::debug!(target: "library_pdf_profile", "{{\"event\":\"pdf_phase\",\"stage\":\"{stage}\",\"page\":{page},\"elapsed_ns\":{}}}", started.elapsed().as_nanos());
-    }
+    shared_pdfium()?.load_pdf_from_reader(PdfiumExactReader::new(reader), None).map_err(|error| PdfError::from_error(&error))
 }
 
 /// Adapts Rust's short-read semantics to Pdfium's custom file-access contract.
@@ -454,7 +427,6 @@ impl LocalDocumentSession {
     }
 
     fn from_document(source_name: String, document: runtime::Document) -> PdfResult<Self> {
-        let started = pdf_profile_start();
         let pages = document
             .pages()
             .page_sizes()
@@ -462,16 +434,11 @@ impl LocalDocumentSession {
             .into_iter()
             .map(|size| PdfPageSize { width_points: size.width().value, height_points: size.height().value })
             .collect::<Vec<_>>();
-        profile_pdf_phase("page_geometry", 0, started);
         if pages.is_empty() {
             return Err(PdfError::new("the PDF has no pages"));
         }
-        let started = pdf_profile_start();
         let outline = document_outline(&document);
-        profile_pdf_phase("outline", 0, started);
-        let started = pdf_profile_start();
         let right_to_left = document.catalog().is_right_to_left();
-        profile_pdf_phase("reading_direction", 0, started);
         Ok(Self { document, info: PdfDocumentInfo { source_name, pages, outline, right_to_left }, analysis: RefCell::new(PageAnalysisCache::default()) })
     }
 

@@ -3,8 +3,8 @@
 //! Only the current typed storage version is accepted.
 use crate::{BookAddition, BookFacts, BookLifecycleState, DirectoryLifecycleState, EnrichmentResult, LibraryStateEntry, ReadingPositionState};
 use book_model::{
-    Annotation, AnnotationKind, AnnotationSource, PdfStoredAnnotationKind, AnnotationRecurrence, AnnotationAnchor, AnnotationStyle, AudiobookChapter, AudiobookTrack, AudiobookTrackIndex, BookFormat, BookTocDocument, BookTocEntry, BookLocation, ChapterReadStatus, PdfAnnotationAnchor, NormalizedRect, PdfPageSize, PdfReaderMetadata,
-    ReadProgress, EpubCfi, EpubCfiScope, RecurringScope,
+    Annotation, AnnotationAnchor, AnnotationKind, AnnotationRecurrence, AnnotationSource, AnnotationStyle, AudiobookChapter, AudiobookTrack, AudiobookTrackIndex, BookFormat, BookLocation, BookTocDocument, BookTocEntry, ChapterReadStatus,
+    EpubCfi, EpubCfiScope, NormalizedRect, PdfAnnotationAnchor, PdfPageSize, PdfReaderMetadata, PdfStoredAnnotationKind, ReadProgress, RecurringScope,
 };
 use content_address::{BookId, ContentHash};
 use library_model::DirId;
@@ -44,7 +44,12 @@ pub fn encode(value: &LibraryStateEntry) -> Result<Vec<u8>, WireError> {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<LibraryStateEntry, WireError> {
-    let message = typed::decode_message(bytes, MAX_BYTES, VERSION)?;
+    let message = match typed::decode_message(bytes, MAX_BYTES, VERSION) {
+        Ok(message) => message,
+        // Earlier optional metadata fields keep their tags.
+        Err(WireError::UnsupportedVersion(version @ (42 | 43))) => typed::decode_message(bytes, MAX_BYTES, version)?,
+        Err(error) => return Err(error),
+    };
     let value = LibraryStateEntry::from_proto(message)?;
     value.validate()?;
     Ok(value)

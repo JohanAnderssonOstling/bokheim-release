@@ -572,9 +572,38 @@ impl Contract for RejectedBlobManifestEntry {
     }
 }
 #[derive(Clone, PartialEq, Message)]
+pub struct OwnedBlobProto {
+    #[prost(bytes, tag = "1")]
+    pub book_id: Vec<u8>,
+    #[prost(uint64, tag = "2")]
+    pub size_bytes: u64,
+    #[prost(bytes, tag = "3")]
+    pub byte_checksum: Vec<u8>,
+}
+impl Schema for OwnedBlobProto {
+    fn fields() -> &'static [Field] {
+        &[Field { tag: 1, kind: Kind::Bytes(32), count: 1 }, Field { tag: 2, kind: Kind::Varint(u64::MAX), count: 1 }, Field { tag: 3, kind: Kind::Bytes(32), count: 1 }]
+    }
+}
+impl Contract for OwnedBlob {
+    type Proto = OwnedBlobProto;
+    fn encode_fields(&self, encoder: &mut Encoder<'_>) -> Result<(), WireError> {
+        encoder.bytes(1, (&self.book_id).as_bytes())?;
+        {
+            let scalar = *(&self.size_bytes) as u64;
+            encoder.varint(2, scalar)?;
+        }
+        encoder.bytes(3, (&self.byte_checksum).as_bytes())?;
+        Ok(())
+    }
+    fn from_proto(value: Self::Proto) -> Result<Self, WireError> {
+        Ok(Self { book_id: decode_book_id(&value.book_id)?, size_bytes: value.size_bytes, byte_checksum: content_address::ContentHash::try_from(value.byte_checksum.as_slice()).map_err(invalid)? })
+    }
+}
+#[derive(Clone, PartialEq, Message)]
 pub struct BlobManifestResponseProto {
-    #[prost(bytes, repeated, tag = "1")]
-    pub owned: Vec<Vec<u8>>,
+    #[prost(message, repeated, tag = "1")]
+    pub owned: Vec<OwnedBlobProto>,
     #[prost(bytes, repeated, tag = "2")]
     pub upload: Vec<Vec<u8>>,
     #[prost(message, repeated, tag = "3")]
@@ -582,14 +611,14 @@ pub struct BlobManifestResponseProto {
 }
 impl Schema for BlobManifestResponseProto {
     fn fields() -> &'static [Field] {
-        &[Field { tag: 1, kind: Kind::Bytes(32), count: 4096 }, Field { tag: 2, kind: Kind::Bytes(32), count: 4096 }, Field { tag: 3, kind: Kind::Message(<RejectedBlobManifestEntryProto as Schema>::fields), count: 4096 }]
+        &[Field { tag: 1, kind: Kind::Message(<OwnedBlobProto as Schema>::fields), count: 4096 }, Field { tag: 2, kind: Kind::Bytes(32), count: 4096 }, Field { tag: 3, kind: Kind::Message(<RejectedBlobManifestEntryProto as Schema>::fields), count: 4096 }]
     }
 }
 impl Contract for BlobManifestResponse {
     type Proto = BlobManifestResponseProto;
     fn encode_fields(&self, encoder: &mut Encoder<'_>) -> Result<(), WireError> {
         for item in (&self.owned).iter() {
-            encoder.bytes(1, item.as_bytes())?;
+            encoder.message(1, |encoder| item.encode_fields(encoder))?;
         }
         for item in (&self.upload).iter() {
             encoder.bytes(2, item.as_bytes())?;
@@ -601,7 +630,7 @@ impl Contract for BlobManifestResponse {
     }
     fn from_proto(value: Self::Proto) -> Result<Self, WireError> {
         Ok(Self {
-            owned: value.owned.into_iter().map(|item| Ok(decode_book_id(&item)?)).collect::<Result<_, WireError>>()?,
+            owned: value.owned.into_iter().map(|item| Ok(OwnedBlob::from_proto(item)?)).collect::<Result<_, WireError>>()?,
             upload: value.upload.into_iter().map(|item| Ok(decode_book_id(&item)?)).collect::<Result<_, WireError>>()?,
             rejected: value.rejected.into_iter().map(|item| Ok(RejectedBlobManifestEntry::from_proto(item)?)).collect::<Result<_, WireError>>()?,
         })
@@ -616,7 +645,7 @@ pub struct ThumbnailBatchEntryProto {
 }
 impl Schema for ThumbnailBatchEntryProto {
     fn fields() -> &'static [Field] {
-        &[Field { tag: 1, kind: Kind::Bytes(32), count: 1 }, Field { tag: 2, kind: Kind::Bytes(4 * 1024 * 1024), count: 1 }]
+        &[Field { tag: 1, kind: Kind::Bytes(32), count: 1 }, Field { tag: 2, kind: Kind::Bytes(256 * 1024), count: 1 }]
     }
 }
 impl Contract for ThumbnailBatchEntry {
@@ -678,12 +707,10 @@ impl Contract for ThumbnailBatchDownloadRequest {
 pub struct ThumbnailBatchDownloadResponseProto {
     #[prost(message, repeated, tag = "1")]
     pub thumbnails: Vec<ThumbnailBatchEntryProto>,
-    #[prost(bytes, repeated, tag = "2")]
-    pub missing: Vec<Vec<u8>>,
 }
 impl Schema for ThumbnailBatchDownloadResponseProto {
     fn fields() -> &'static [Field] {
-        &[Field { tag: 1, kind: Kind::Message(<ThumbnailBatchEntryProto as Schema>::fields), count: 16 }, Field { tag: 2, kind: Kind::Bytes(32), count: 16 }]
+        &[Field { tag: 1, kind: Kind::Message(<ThumbnailBatchEntryProto as Schema>::fields), count: 16 }]
     }
 }
 impl Contract for ThumbnailBatchDownloadResponse {
@@ -692,15 +719,9 @@ impl Contract for ThumbnailBatchDownloadResponse {
         for item in (&self.thumbnails).iter() {
             encoder.message(1, |encoder| item.encode_fields(encoder))?;
         }
-        for item in (&self.missing).iter() {
-            encoder.bytes(2, item.as_bytes())?;
-        }
         Ok(())
     }
     fn from_proto(value: Self::Proto) -> Result<Self, WireError> {
-        Ok(Self {
-            thumbnails: value.thumbnails.into_iter().map(|item| Ok(ThumbnailBatchEntry::from_proto(item)?)).collect::<Result<_, WireError>>()?,
-            missing: value.missing.into_iter().map(|item| Ok(decode_book_id(&item)?)).collect::<Result<_, WireError>>()?,
-        })
+        Ok(Self { thumbnails: value.thumbnails.into_iter().map(|item| Ok(ThumbnailBatchEntry::from_proto(item)?)).collect::<Result<_, WireError>>()? })
     }
 }

@@ -1,6 +1,6 @@
 //! Kobo device chrome sits above the browser, independently of browser routes.
 use gpui::div;
-use ui_components::{content_button, normal_button, notify_error as notify_action_error};
+use ui_components::{content_button, normal_button, notify_error as notify_action_error, toolbar_button};
 use ui_text::text;
 
 mod battery;
@@ -9,16 +9,46 @@ mod wifi;
 use brightness::BrightnessControls;
 use gpui::prelude::*;
 use gpui::{Context, Div, Entity, Render, Stateful, Window, px, rems};
-use gpui_component::{Disableable, Icon, switch::Switch};
+use gpui_component::{Disableable, Icon, Sizable, Size, switch::Switch};
 use kobo_device::bluetooth::{Request as BluetoothRequest, Status as BluetoothStatus};
+use std::time::Duration;
 use ui_components as components;
 use ui_components::{Button, kobo::DevicePopover as Popover};
 use wifi::WifiPanel;
 
-const DEVICE_BAR_SIZE_REM: f32 = 2.0;
+const DEVICE_BAR_SIZE_REM: f32 = components::TOPBAR_ACTION_SIZE_REM;
+const DEVICE_ICON_SIZE_REM: f32 = components::KOBO_TOPBAR_ICON_SIZE_REM;
+const CABLE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Power menu actions that confirm before Bokheim exits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PowerAction {
+    PowerOff,
+    Reboot,
+    ConnectToComputer,
+}
+
+impl PowerAction {
+    /// The launcher's exit-action name.
+    fn exit_action(self) -> &'static str {
+        match self {
+            Self::PowerOff => "poweroff",
+            Self::Reboot => "reboot",
+            Self::ConnectToComputer => "usb-storage",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::PowerOff => text!(device::power_off),
+            Self::Reboot => text!(common::restart),
+            Self::ConnectToComputer => text!(device::connect_to_computer),
+        }
+    }
+}
 
 fn device_button(id: &'static str, label: impl Into<gpui::SharedString>, icon: impl Into<Icon>) -> Button {
-    normal_button(id).icon(icon).tooltip(label).size(rems(DEVICE_BAR_SIZE_REM)).px_0()
+    toolbar_button(id).with_size(Size::Large).icon(icon).aria_label(label).size(rems(DEVICE_BAR_SIZE_REM)).p_0().items_center().justify_center()
 }
 
 pub(super) struct KoboDeviceBar {
@@ -30,7 +60,9 @@ pub(super) struct KoboDeviceBar {
     auto_rotate: bool,
     power_menu_open: bool,
     power_error: Option<String>,
-    power_confirmation: Option<&'static str>,
+    power_confirmation: Option<PowerAction>,
+    cable_connected: bool,
+    connecting_to_computer: bool,
 }
 impl KoboDeviceBar {
     pub(super) fn new(services: browser_ui::AppServices, auto_rotate: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -80,7 +112,67 @@ impl KoboDeviceBar {
             }
         })
         .detach();
-        Self { panel, bluetooth, brightness, battery, services, auto_rotate, power_menu_open: false, power_error: None, power_confirmation: None }
+        // A cable plugged in while Bokheim runs offers to share the books.
+        // One already present at launch does not.
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |bar, cx| {
+            let mut connected = executor.spawn(async { kobo_device::battery::external_power() }).await;
+            loop {
+                executor.timer(CABLE_POLL_INTERVAL).await;
+                let now = executor.spawn(async { kobo_device::battery::external_power() }).await;
+                if now == connected {
+                    continue;
+                }
+                connected = now;
+                if bar.update(cx, |bar, cx| bar.cable_changed(now, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self { panel, bluetooth, brightness, battery, services, auto_rotate, power_menu_open: false, power_error: None, power_confirmation: None, cable_connected: kobo_device::battery::external_power(), connecting_to_computer: false }
+    }
+
+    fn cable_changed(&mut self, connected: bool, cx: &mut Context<Self>) {
+        self.cable_connected = connected;
+        if connected {
+            self.power_menu_open = true;
+            self.power_confirmation = Some(PowerAction::ConnectToComputer);
+        } else if self.power_confirmation == Some(PowerAction::ConnectToComputer) && !self.connecting_to_computer {
+            self.power_confirmation = None;
+            self.power_menu_open = false;
+        }
+        cx.notify();
+    }
+
+    fn confirm_power_action(&mut self, action: PowerAction, window: &mut Window, cx: &mut Context<Self>) {
+        if action != PowerAction::ConnectToComputer {
+            self.exit_kobo(action.exit_action(), window, cx);
+            return;
+        }
+        if self.connecting_to_computer {
+            return;
+        }
+        if std::env::var_os("BOKHEIM_KOBO_EXIT_ACTION_FILE").is_none() {
+            notify_action_error("kobo-power", text!(device::reinstall_using_the_latest_installer_then_retry_this_action), window, cx);
+            return;
+        }
+        // The storage is unmounted next, so all library work must settle first.
+        self.connecting_to_computer = true;
+        cx.notify();
+        let services = self.services.clone();
+        cx.spawn_in(window, async move |bar, cx| {
+            let closed = services.close_for_storage_export().await;
+            let _ = bar.update_in(cx, |bar, window, cx| match closed {
+                Ok(()) => bar.exit_kobo(action.exit_action(), window, cx),
+                Err(error) => {
+                    // Libraries may be partly closed. Starting again reopens them.
+                    log::warn!("Could not prepare libraries for USB storage: {error}");
+                    bar.exit_kobo("restart", window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn exit_kobo(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -149,32 +241,45 @@ impl KoboDeviceBar {
                                         cx.notify();
                                         gpui_kobo::request_sleep();
                                     })))
+                                    .when(self.cable_connected, |panel| {
+                                        panel.child(normal_button("kobo-connect-computer").label(text!(device::connect_to_computer)).w_full().justify_start().min_h(px(52.0)).on_click(cx.listener(|bar, _, _, cx| {
+                                            bar.power_confirmation = Some(PowerAction::ConnectToComputer);
+                                            cx.notify();
+                                        })))
+                                    })
                                     .child(normal_button("kobo-return").label(text!(device::return_to_kobo)).w_full().justify_start().min_h(px(52.0)).on_click(|_, _, cx| cx.quit()))
                                     .child(normal_button("kobo-poweroff").label(text!(device::power_off)).w_full().justify_start().min_h(px(52.0)).on_click(cx.listener(|bar, _, _, cx| {
-                                        bar.power_confirmation = Some("poweroff");
+                                        bar.power_confirmation = Some(PowerAction::PowerOff);
                                         cx.notify();
                                     })))
                                     .child(normal_button("kobo-restart").label(text!(common::restart)).w_full().justify_start().min_h(px(52.0)).on_click(cx.listener(|bar, _, _, cx| {
-                                        bar.power_confirmation = Some("reboot");
+                                        bar.power_confirmation = Some(PowerAction::Reboot);
                                         cx.notify();
                                     })))
                             })
                             .when_some(self.power_confirmation, |panel, action| {
-                                panel.child(if action == "reboot" { text!(common::restart) } else { text!(device::power_off) }).child(
-                                    div()
-                                        .flex()
-                                        .justify_end()
-                                        .gap(px(12.0))
-                                        .child(normal_button("kobo-power-cancel").label(text!(common::cancel)).on_click(cx.listener(|bar, _, _, cx| {
-                                            bar.power_confirmation = None;
-                                            cx.notify();
-                                        })))
-                                        .child(
-                                            normal_button("kobo-power-confirm")
-                                                .label(if action == "reboot" { text!(common::restart) } else { text!(device::power_off) })
-                                                .on_click(cx.listener(move |bar, _, window, cx| bar.exit_kobo(action, window, cx))),
-                                        ),
-                                )
+                                let connecting = self.connecting_to_computer;
+                                panel
+                                    .child(action.label())
+                                    .when(action == PowerAction::ConnectToComputer, |panel| {
+                                        panel.child(div().text_color(theme.text_muted).child(if connecting { text!(device::finishing_current_operations) } else { text!(device::connect_to_computer_message) }))
+                                    })
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_end()
+                                            .gap(px(12.0))
+                                            .child(normal_button("kobo-power-cancel").label(text!(common::cancel)).disabled(connecting).on_click(cx.listener(|bar, _, _, cx| {
+                                                bar.power_confirmation = None;
+                                                cx.notify();
+                                            })))
+                                            .child(
+                                                normal_button("kobo-power-confirm")
+                                                    .label(if action == PowerAction::ConnectToComputer { text!(device::connect) } else { action.label() })
+                                                    .disabled(connecting)
+                                                    .on_click(cx.listener(move |bar, _, window, cx| bar.confirm_power_action(action, window, cx))),
+                                            ),
+                                    )
                             })
                             .children(self.power_error.clone()),
                     ),
@@ -270,7 +375,7 @@ impl BluetoothPanel {
             })
             .detach();
         }
-        Self { status: BluetoothStatus::default(), operation: None, reading: false, error: None }
+        Self { status: BluetoothStatus { available: kobo_device::bluetooth::available(), ..BluetoothStatus::default() }, operation: None, reading: false, error: None }
     }
 
     fn run(&mut self, request: BluetoothRequest, window: &mut Window, cx: &mut Context<Self>) {

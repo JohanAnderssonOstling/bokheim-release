@@ -87,7 +87,7 @@ impl Database {
 
             connection.native_record_remote_book(&snapshot.book_id)?;
 
-            connection.native_request_thumbnail(&snapshot.book_id)?;
+            connection.shared_request_thumbnail(&snapshot.book_id)?;
             crate::content_identity::freeze_content(connection, snapshot.book_id, checksum, Some(size_bytes))?;
             crate::content_identity::observe_content(connection, snapshot.book_id, snapshot.directory, checksum)?;
             Ok(true)
@@ -199,7 +199,7 @@ impl Database {
                 transaction.changed(CommittedChange::Contents);
                 let directory = directory.to_string();
                 observations::record_file(transaction, &directory, hash, &publication, observations::Revision::Retained)?;
-                transaction.native_request_thumbnail(hash)?;
+                transaction.shared_request_thumbnail(hash)?;
                 retained_paths.push(publication.relative_path);
             }
             for path in snapshot.removals.iter().filter(|path| !retained_paths.iter().any(|retained| retained == path.as_str())) {

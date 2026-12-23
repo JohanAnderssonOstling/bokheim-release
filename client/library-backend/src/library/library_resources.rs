@@ -11,12 +11,11 @@ use crate::enrichment::{CoverClient, MetadataClient};
 use crate::placement::FileScope;
 use crate::{LibraryError, LibraryId};
 use account_client::Url;
-use client_platform_runtime::profiling::StartupStage;
 use cpu_contract::CpuHost;
 use library_services::account::LibraryAccount;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-#[cfg(any(target_arch = "wasm32", feature = "watcher"))]
+#[cfg(all(feature = "watcher", not(target_arch = "wasm32")))]
 use std::sync::Mutex;
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::RwLock;
@@ -63,8 +62,6 @@ pub(crate) struct LibraryResources {
     /// Publishes committed state to UI observers.
     pub(crate) events: LibraryEvents,
     pub(crate) requests: Arc<LibraryRequests>,
-    #[cfg(target_arch = "wasm32")]
-    pub(super) books: Mutex<super::book::browser::BookResources>,
     /// Immutable store identity; publication joins database mutation admission.
     pub(crate) storage: AssetStore,
     /// File snapshots share access; root replacement exclusively drains them.
@@ -90,7 +87,6 @@ impl LibraryResources {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn open_assets(root: String, assets_locator: String, storage_identity: Option<String>) -> Result<AssetStore, LibraryError> {
-        let _stage = StartupStage::new("library asset storage open");
         client_platform_runtime::executor::run_blocking(move || AssetStore::open(&root, std::path::Path::new(&assets_locator), storage_identity)).await?.map_err(LibraryError::from)
     }
 
@@ -105,7 +101,6 @@ impl LibraryResources {
     }
 
     pub(crate) async fn open(options: LibraryOpenOptions) -> Result<Self, LibraryError> {
-        let _stage = StartupStage::new("library resources total");
         // Open storage before sharing the library mutation coordinator.
         let database = LibraryDatabase::open(&options.database_locator).await?;
         let cpu = options.cpu;
@@ -115,7 +110,6 @@ impl LibraryResources {
         let assets = AssetStore::open(&options.root)?;
         // `LibraryDatabase::open` already configured the connection (pragmas, sync
         // functions) internally.
-        let initialization = StartupStage::new("library resource initialization");
         database.run(|database| database.initialize_library_deferred_taxonomy()).await?;
         let events = database.events.clone();
         let requests = database.requests.clone();
@@ -125,7 +119,6 @@ impl LibraryResources {
         let http_client = http_response::client();
         let replica_id = database.run(|database| database.replica_id()).await?.ok_or("library database has not been initialized")?;
         let metadata = MetadataClient::new(&options.metadata_server_url)?;
-        drop(initialization);
         let library = Self {
             database,
             id: options.id,
@@ -142,8 +135,6 @@ impl LibraryResources {
             file_access: RwLock::new(()),
             events,
             requests,
-            #[cfg(target_arch = "wasm32")]
-            books: Mutex::default(),
             upload_quota_blocked: AtomicBool::new(false),
             account: options.account,
             #[cfg(not(target_arch = "wasm32"))]

@@ -1,4 +1,4 @@
-use crate::SpeechError;
+use crate::{CatalogVoice, SpeechError, downloaded_directory, is_model_installed};
 use sherpa_onnx::{OfflineTts, OfflineTtsConfig, OfflineTtsKokoroModelConfig, OfflineTtsModelConfig, OfflineTtsVitsModelConfig};
 use std::env;
 #[cfg(any(target_os = "android", target_os = "linux"))]
@@ -10,11 +10,12 @@ use std::sync::OnceLock;
 #[cfg(target_os = "linux")]
 use tempfile::NamedTempFile;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Voice {
     #[default]
     Alba,
     George,
+    Downloaded(&'static CatalogVoice),
 }
 
 impl Voice {
@@ -22,6 +23,7 @@ impl Voice {
         match self {
             Self::Alba => "alba",
             Self::George => "george",
+            Self::Downloaded(model) => &model.id,
         }
     }
 
@@ -29,6 +31,7 @@ impl Voice {
         match self {
             Self::Alba => 0,
             Self::George => 26,
+            Self::Downloaded(_) => 0,
         }
     }
 
@@ -36,6 +39,7 @@ impl Voice {
         match self {
             Self::Alba => "en_GB-alba-medium.onnx",
             Self::George => "model.onnx",
+            Self::Downloaded(model) => &model.model_file,
         }
     }
 
@@ -60,6 +64,9 @@ pub fn model_directory() -> PathBuf {
 }
 
 pub fn voice_directory(voice: Voice) -> PathBuf {
+    if let Voice::Downloaded(model) = voice {
+        return downloaded_directory(model);
+    }
     if voice == Voice::George
         && let Some(path) = env::var_os("BOKHEIM_TTS_GEORGE_MODEL_DIR")
     {
@@ -94,7 +101,7 @@ pub fn load_voice(voice: Voice) -> Result<OfflineTts, SpeechError> {
     // George needs more parallel synthesis work; Android's scheduler chooses
     // the CPU cores. Keep Alba's lighter inference at two threads.
     let threads = match voice {
-        Voice::Alba => 2,
+        Voice::Alba | Voice::Downloaded(_) => 2,
         Voice::George => 4,
     };
     load_voice_with_threads(voice, threads)
@@ -104,9 +111,16 @@ pub fn load_voice_with_threads(voice: Voice, threads: i32) -> Result<OfflineTts,
     if threads < 1 {
         return Err("Speech thread count must be positive".into());
     }
-    let root = match MODEL_PREPARER.get() {
-        Some(prepare) => prepare(voice)?,
-        None => voice_directory(voice),
+    let root = if let Voice::Downloaded(model) = voice {
+        if !is_model_installed(model) {
+            return Err("Download this voice before selecting it.".into());
+        }
+        downloaded_directory(model)
+    } else {
+        match MODEL_PREPARER.get() {
+            Some(prepare) => prepare(voice)?,
+            None => voice_directory(voice),
+        }
     };
     let model = voice.model_path(&root);
     let tokens = root.join("tokens.txt");
@@ -143,14 +157,21 @@ pub fn load_voice_with_threads(voice: Voice, threads: i32) -> Result<OfflineTts,
         fs::write(&options, "EnableCpuMemArena=0\n").map_err(|error| SpeechError::operation(error).context("Could not configure offline speech memory"))?;
         format!("cpu:{}", options.display())
     };
+    if let Voice::Downloaded(model) = voice {
+        let version = |value: &str| value.split('.').take(3).map(|part| part.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+        if version(sherpa_onnx::onnxruntime_version()) < version(&model.ort_version) {
+            return Err("Update Bokheim before using this voice.".into());
+        }
+    }
     let mut model_config = OfflineTtsModelConfig { num_threads: threads, provider: Some(provider), ..Default::default() };
     match voice {
-        Voice::Alba => {
+        Voice::Alba | Voice::Downloaded(_) => {
             model_config.vits = OfflineTtsVitsModelConfig {
                 model: Some(model.to_string_lossy().into_owned()),
                 tokens: Some(tokens.to_string_lossy().into_owned()),
                 data_dir: Some(data_dir.to_string_lossy().into_owned()),
-                noise_scale: 0.75,
+                noise_scale: if let Voice::Downloaded(model) = voice { model.noise_scale } else { 0.75 },
+                noise_scale_w: if let Voice::Downloaded(model) = voice { model.noise_scale_w } else { 0.8 },
                 ..Default::default()
             }
         }

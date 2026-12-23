@@ -21,8 +21,6 @@ use super::{
 };
 #[cfg(target_os = "android")]
 use crate::RevealReaderChrome;
-#[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
-use crate::ToggleTts;
 use crate::{CloseSearch, FocusReaderSearch, NavigateBack, NavigateForward, NextLine, NextPage, OpenReaderSettings, PreviousLine, PreviousPage, ToggleFullscreen, ToggleNotes, ToggleToc};
 
 impl ReaderView {
@@ -43,9 +41,7 @@ pub(crate) fn bind_reader_keys(cx: &mut App) {
     bind_shortcut(cx, Reader, "reader.back", text!(reader::back_in_reading_history), &["alt-left"], NavigateBack, "Reader");
     bind_shortcut(cx, Reader, "reader.forward", text!(reader::forward_in_reading_history), &["alt-right"], NavigateForward, "Reader");
     bind_shortcut(cx, Reader, "reader.settings", text!(reader::open_reader_settings), &["secondary-s"], OpenReaderSettings, "Reader");
-    bind_shortcut(cx, Reader, "reader.contents", text!(reader::toggle_contents), &["secondary-shift-t"], ToggleToc, "Reader");
-    #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
-    bind_shortcut(cx, Reader, "reader.tts", text!(reader::toggle_text_to_speech), &["ctrl-t"], ToggleTts, "Reader");
+    bind_shortcut(cx, Reader, "reader.contents", text!(reader::toggle_contents), &["ctrl-t"], ToggleToc, "Reader");
     bind_shortcut(cx, Reader, "reader.notes", text!(reader::toggle_notes), &["ctrl-n"], ToggleNotes, "Reader");
     bind_shortcut(cx, Reader, "reader.search", text!(reader::search_in_book), &["secondary-f"], FocusReaderSearch, "Reader");
     bind_shortcut(cx, Reader, "reader.close_search", text!(common::back), &["escape"], CloseSearch, "Reader");
@@ -115,7 +111,7 @@ pub(super) fn document_pointer_input(cx: &Context<ReaderView>) -> AnyElement {
     .into_any_element()
 }
 
-fn capture_mouse<E: MouseEvent>(listener: impl Fn(&E, &mut Window, &mut App) + 'static) -> impl FnMut(&E, DispatchPhase, &mut Window, &mut App) {
+pub(super) fn capture_mouse<E: MouseEvent>(listener: impl Fn(&E, &mut Window, &mut App) + 'static) -> impl FnMut(&E, DispatchPhase, &mut Window, &mut App) {
     move |event, phase, window, cx| {
         if phase.capture() {
             listener(event, window, cx);
@@ -130,7 +126,7 @@ impl ReaderView {
         let renderer = document.renderer.clone();
         self.prepare_navigation(cx);
         renderer.update(cx, |renderer, cx| renderer.apply(command, cx));
-        #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+        #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
         self.tts_navigation_changed(cx);
     }
 
@@ -168,10 +164,24 @@ impl ReaderView {
         cx.notify();
     }
 
-    pub(crate) fn handle_document_tap(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Side zones turn pages; the middle toggles the controls, including over
+    /// images. Long press → Open image opens any image.
+    pub(crate) fn handle_document_tap(&mut self, position: Point<Pixels>, image_coverage: Option<f64>, window: &mut Window, cx: &mut Context<Self>) {
         let mobile = components::uses_mobile_reader_controls(window);
         let comic = matches!(self.document, Document::Comic(_));
-        if mobile && self.controls.sidebar_open && self.controls.chrome_visible || !mobile && !comic {
+        if mobile && self.controls.sidebar_open && self.controls.chrome_visible {
+            return;
+        }
+        let open_image = |reader: &mut Self, cx: &mut Context<Self>| {
+            if let Document::Epub(document) = &reader.document {
+                document.renderer.update(cx, |view, cx| view.open_image_at(position, cx));
+            }
+        };
+        // Layouts without tap zones keep their toolbar; any image tap opens it.
+        if !mobile && !comic {
+            if image_coverage.is_some() {
+                open_image(self, cx);
+            }
             return;
         }
         let (x, width) = match &self.document {
@@ -218,20 +228,24 @@ impl ReaderView {
                         // Android sends captured volume buttons as Page Up/Down.
                         let modifiers = key.modifiers;
                         if cfg!(target_os = "android") && reader.reading_ruler_enabled(cx) && !modifiers.control && !modifiers.alt && !modifiers.platform && !modifiers.shift && matches!(key.key.as_str(), "pageup" | "pagedown") {
-                            reader.step_line(key.key == "pagedown", window, cx);
+                            if !reader.page_sheet(key.key == "pagedown", window, cx) {
+                                reader.step_line(key.key == "pagedown", window, cx);
+                            }
                             return true;
                         }
                         if let Some(towards_right) = horizontal_page_key(key, cx)
                             && reader.document.right_to_left(cx)
                         {
-                            reader.turn_page(!towards_right, window, cx);
+                            if !reader.page_sheet(towards_right, window, cx) {
+                                reader.turn_page(!towards_right, window, cx);
+                            }
                             return true;
                         }
                     }
                     if !event.context_stack.iter().any(|context| context.contains("Reader")) || event.context_stack.iter().any(|context| context.contains("ShortcutSettings") || context.contains("TtsVoicePicker")) {
                         return false;
                     }
-                    let shortcut = ["reader.back", "reader.forward", "reader.contents", "reader.search", "reader.settings", "reader.notes", "reader.tts", "reader.fullscreen"]
+                    let shortcut = ["reader.back", "reader.forward", "reader.contents", "reader.search", "reader.settings", "reader.notes", "reader.fullscreen"]
                         .into_iter()
                         .find(|id| components::matches_shortcut(id, key, cx))
                         .or_else(|| {
@@ -317,15 +331,16 @@ impl ReaderView {
     }
 
     pub(crate) fn close_label(&self) -> &'static str {
-        if !self.document.is_durable() { text!(common::back) } else { text!(common::return_to_library) }
+        if !self.document.is_durable() { text!(common::back) } else { text!(common::library) }
     }
 
     pub(crate) fn available_tabs(&self) -> &'static [SidebarTab] {
+        use crate::settings::{ListTab::*, SidebarTab::*};
         match self.document {
-            Document::Comic(_) => &[SidebarTab::Contents, SidebarTab::Description, SidebarTab::Settings],
-            _ if !self.document.is_durable() => &[SidebarTab::Contents, SidebarTab::Search, SidebarTab::Settings],
-            Document::Pdf(_) if !self.toc.has_entries() => &[SidebarTab::Notes, SidebarTab::Bookmarks, SidebarTab::Search, SidebarTab::Description, SidebarTab::Settings],
-            _ => &[SidebarTab::Contents, SidebarTab::Notes, SidebarTab::Bookmarks, SidebarTab::Search, SidebarTab::Description, SidebarTab::Settings],
+            Document::Comic(_) => &[List(Contents), Description, Settings],
+            _ if !self.document.is_durable() => &[List(Contents), List(Search), Settings],
+            Document::Pdf(_) if !self.toc.has_entries() => &[List(Notes), List(Bookmarks), List(Search), Description, Settings],
+            _ => &[List(Contents), List(Notes), List(Bookmarks), List(Search), Description, Settings],
         }
     }
 
@@ -365,7 +380,7 @@ impl ReaderView {
     }
 
     pub(crate) fn close_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+        #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
         self.close_tts_dock(cx);
         if let Document::Comic(document) = &self.document {
             let document = document.read(cx);
@@ -374,7 +389,7 @@ impl ReaderView {
         (self.close_reader)(window, cx);
     }
 
-    #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+    #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
     pub(crate) fn tts_available(&self) -> bool {
         !matches!(self.document, Document::Comic(_))
     }
@@ -420,10 +435,6 @@ impl ReaderView {
             Document::Pdf(_) => self.adjust_zoom(if increase { ZOOM_STEP } else { -ZOOM_STEP }, cx),
             Document::Epub(_) => {}
         }
-    }
-
-    pub(crate) fn show_contents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_sidebar_tab(SidebarTab::Contents, window, cx);
     }
 
     pub(crate) fn return_to_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {

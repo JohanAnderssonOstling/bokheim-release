@@ -19,7 +19,7 @@ impl AppBackend {
 #[tokio::test]
 async fn cloud_libraries_are_available_signed_out_but_hidden_from_other_accounts() {
     use library_backend::LibraryClient;
-    use library_model::{BlobKind, BrowseLocation, LibraryBrowseQuery, ROOT_DIR_ID};
+    use library_model::{BrowseLocation, LibraryBrowseQuery, ROOT_DIR_ID};
 
     fn query() -> LibraryBrowseQuery {
         LibraryBrowseQuery { location: BrowseLocation::Books, search: String::new(), file_types: Vec::new(), languages: Vec::new(), chip_sort: Default::default(), book_sort: Default::default(), hide_finished: false, downloaded_only: false }
@@ -55,7 +55,7 @@ async fn cloud_libraries_are_available_signed_out_but_hidden_from_other_accounts
     backend.library_service.retire(&id);
     {
         let database = library_database::Database::open(&backend.registry.library_database_locator(&id, entry.storage_locator())).unwrap();
-        database.record_remote_asset(BlobKind::Book, &remote_hash).unwrap();
+        database.record_remote_book(&remote_hash).unwrap();
         database.evict_local_book(&remote_hash).unwrap();
         std::fs::remove_file(Path::new(entry.storage_locator()).join("Remote.epub")).unwrap();
     }

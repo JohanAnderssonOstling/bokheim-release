@@ -10,14 +10,14 @@ use super::annotation_data::annotation_data;
 use super::annotations::reader_annotation_card;
 use super::model::{GroupId, RowKey, SidebarData, SidebarRow, SidebarState};
 use super::search;
-use crate::settings::SidebarTab;
+use crate::settings::ListTab;
 use crate::shell::reader::ReaderView;
 
 pub(crate) struct SidebarQueryChanged(pub(crate) String);
 
 pub(crate) struct SidebarPanel {
     owner: WeakEntity<ReaderView>,
-    tab: SidebarTab,
+    tab: ListTab,
     input: Entity<InputState>,
     focus: FocusHandle,
     state: SidebarState,
@@ -28,7 +28,7 @@ pub(crate) struct SidebarPanel {
 impl EventEmitter<SidebarQueryChanged> for SidebarPanel {}
 
 impl SidebarPanel {
-    pub(crate) fn new(tab: SidebarTab, window: &mut Window, cx: &mut Context<ReaderView>) -> Entity<Self> {
+    pub(crate) fn new(tab: ListTab, window: &mut Window, cx: &mut Context<ReaderView>) -> Entity<Self> {
         let owner = cx.entity();
         cx.new(|cx: &mut Context<Self>| {
             let input = tab.query_input(window, cx);
@@ -84,13 +84,12 @@ impl SidebarPanel {
 
     fn data<'a>(&self, reader: &'a ReaderView) -> SidebarData<'a> {
         match self.tab {
-            SidebarTab::Contents => SidebarData::contents(reader.toc.active),
-            SidebarTab::Notes | SidebarTab::Bookmarks => {
+            ListTab::Contents => SidebarData::contents(reader.toc.active),
+            ListTab::Notes | ListTab::Bookmarks => {
                 let (annotations, selected) = reader.annotation_data(self.tab);
                 annotation_data(reader.annotation_groups(annotations), annotations, self.tab, &self.state.filter, selected)
             }
-            SidebarTab::Search => SidebarData::search(&reader.search.groups, reader.search.generation, reader.search.total, reader.search.current),
-            SidebarTab::Settings | SidebarTab::Description => unreachable!("This panel has no hierarchy"),
+            ListTab::Search => SidebarData::search(&reader.search.groups, reader.search.generation, reader.search.total, reader.search.current),
         }
     }
 
@@ -205,11 +204,10 @@ impl Render for SidebarPanel {
         }
         let theme = components::browser_theme(cx);
         let id = match self.tab {
-            SidebarTab::Contents => "reader-toc-list",
-            SidebarTab::Notes => "reader-annotation-list",
-            SidebarTab::Bookmarks => "reader-bookmark-list",
-            SidebarTab::Search => "reader-search-results",
-            _ => unreachable!("This panel has no hierarchy"),
+            ListTab::Contents => "reader-toc-list",
+            ListTab::Notes => "reader-annotation-list",
+            ListTab::Bookmarks => "reader-bookmark-list",
+            ListTab::Search => "reader-search-results",
         };
         let target = cx.entity().downgrade();
         // Layout must only read the panel to avoid a second mutable borrow.

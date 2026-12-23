@@ -104,17 +104,13 @@ pub fn inspect_reader_with_text_visitor<R: Read + Seek + Send + 'static, V: PdfP
 fn inspect_local_with_text<R: Read + Seek + 'static, T>(reader: R, book_id: BookId, inspect_text: impl FnOnce(&runtime::Document) -> PdfResult<T>) -> PdfResult<(R, PdfReaderMetadata, Vec<BookTocEntry>, T)> {
     let shared = Rc::new(RefCell::new(reader));
     let mut session = LocalDocumentSession::from_reader("ingestion", SharedReader(shared.clone()))?;
-    let started = pdf_profile_start();
     // PDFium's page-size query already applies the intrinsic page rotation.
     // No page contents, fonts, text characters, or annotations are loaded here.
     let pages = take(&mut session.info.pages);
     let outline = take(&mut session.info.outline);
     let metadata = PdfReaderMetadata { version: 2, book_id, pages };
-    profile_pdf_phase("reader_metadata_assembly", 0, started);
     let page_text = inspect_text(&session.document)?;
-    let started = pdf_profile_start();
     drop(session);
-    profile_pdf_phase("document_close", 0, started);
     let reader = Rc::try_unwrap(shared).map_err(|_| PdfError::new("PDF ingestion reader still in use"))?.into_inner();
     Ok((reader, metadata, outline, page_text))
 }

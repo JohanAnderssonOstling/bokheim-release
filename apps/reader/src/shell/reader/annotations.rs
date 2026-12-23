@@ -2,7 +2,7 @@
 use super::{Document, ReaderView};
 use crate::epub::render::annotation_projection as epub_annotations;
 use crate::pdf::render::annotation_projection as pdf_annotations;
-use crate::settings::SidebarTab;
+use crate::settings::ListTab;
 use crate::shell::annotations::controller::{EditorSelection, Passage};
 use crate::shell::annotations::projection;
 use crate::shell::annotations::session::{new_annotation, new_bookmark, now_millis};
@@ -14,7 +14,7 @@ use gpui_component::WindowExt;
 use gpui_component::dialog::DialogButtonProps;
 use gpui_component::input::{Input, InputState};
 use library_backend::Annotation;
-use skrift_column_paginator::RendererCommand;
+use skrift_column_paginator::{AnnotationStyle, RendererAnnotation, RendererCommand};
 use std::collections::HashMap;
 use ui_components as components;
 use ui_text::text;
@@ -25,6 +25,13 @@ impl ReaderView {
             return;
         }
         self.annotations.session.reload(matches!(self.document, Document::Pdf(_)), cx);
+    }
+
+    /// Mark the whole passage of a library text hit, as a highlight no annotation owns.
+    pub(crate) fn show_text_hit(&mut self, cfi_range: String, exact_text: String, cx: &mut Context<Self>) {
+        let color = [255, 213, 79, ui_components::READER_ANNOTATION_HIGHLIGHT_ALPHA];
+        self.annotations.text_hit = Some(RendererAnnotation { id: "library-text-hit".to_owned(), cfi_range, exact_text, prefix: None, suffix: None, style: AnnotationStyle::Highlight, color });
+        self.project_annotations(true, cx);
     }
 
     pub(crate) fn project_annotations(&mut self, force: bool, cx: &mut Context<Self>) {
@@ -58,7 +65,8 @@ impl ReaderView {
                         Vec::new()
                     };
                 }
-                let overlays = projection::project(&self.annotations, |annotation, id, passage| epub_annotations::overlay(annotation, id, passage, &document.book));
+                let mut overlays = projection::project(&self.annotations, |annotation, id, passage| epub_annotations::overlay(annotation, id, passage, &document.book));
+                overlays.extend(self.annotations.text_hit.clone());
                 document.renderer.update(cx, |renderer, cx| renderer.apply(RendererCommand::SetAnnotations(overlays), cx));
             }
             Document::Pdf(_) => {
@@ -232,12 +240,12 @@ impl ReaderView {
         }
     }
 
-    pub(crate) fn annotation_data(&self, tab: SidebarTab) -> (&[Annotation], Option<&str>) {
+    pub(crate) fn annotation_data(&self, tab: ListTab) -> (&[Annotation], Option<&str>) {
         let session = &self.annotations.session;
         let annotations = match tab {
-            SidebarTab::Notes => session.annotations(),
-            SidebarTab::Bookmarks => session.bookmarks(),
-            _ => unreachable!("Only Notes and Bookmarks contain annotations"),
+            ListTab::Notes => session.annotations(),
+            ListTab::Bookmarks => session.bookmarks(),
+            ListTab::Contents | ListTab::Search => &[],
         };
         (annotations, self.annotations.selected.as_deref())
     }
@@ -304,12 +312,7 @@ impl ReaderView {
 
     pub(crate) fn copy_sidebar_annotation(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(annotation) = self.annotations.session.annotation(id) else { return };
-        let section = match &self.document {
-            Document::Epub(_) => annotation.toc_ordinal.and_then(|ordinal| usize::try_from(ordinal).ok()).and_then(|ordinal| self.toc.title_for_ordinal(ordinal)),
-            Document::Comic(_) => None,
-            Document::Pdf(_) => annotation.anchor.pdf_anchor().and_then(|anchor| self.toc.chapter_title_at(anchor.page_index as usize)),
-        };
-        crate::shell::annotations::copy::copy_annotation(&self.locator, &self.title, section, annotation, cx);
+        crate::shell::annotations::copy::copy_annotation(&self.locator, annotation, cx);
     }
 
     pub(crate) fn select_sidebar_annotation(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {

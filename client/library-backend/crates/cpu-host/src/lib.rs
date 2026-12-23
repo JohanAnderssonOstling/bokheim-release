@@ -16,17 +16,8 @@ pub use native::NativeHost;
 pub fn execute(request: CpuRequest) -> Result<CpuResponse, CpuError> {
     match request {
         CpuRequest::Book { .. } => Err("book request requires a range source".into()),
-        CpuRequest::Cover { bytes } => {
-            let bytes = cover_thumbnail(&bytes)?;
-            Ok(CpuResponse::Thumbnail(Some(bytes)))
-        }
+        CpuRequest::Cover { bytes } => Ok(CpuResponse::Thumbnail(Some(thumbnail::thumbnail_from_bytes(&bytes)?))),
     }
-}
-
-/// One adjusted thumbnail for an uploaded cover image.
-fn cover_thumbnail(bytes: &[u8]) -> thumbnail::ThumbnailResult<Vec<u8>> {
-    let format = image::guess_format(bytes)?;
-    thumbnail::thumbnail_from_image(&thumbnail::decode_cover_image(bytes, format)?)
 }
 
 pub fn execute_book_with_mobi<R: Read + Seek + Send + Sync + 'static>(task: BookTask, reader: R, mobi_pages: fn(&book_model::BookRecord, &str) -> Result<book_model::BookMetadata, CpuError>) -> Result<CpuResponse, CpuError> {
@@ -41,7 +32,7 @@ pub fn execute_book_with_mobi<R: Read + Seek + Send + Sync + 'static>(task: Book
             }
             book_inspection::inspect_mobi_with_frontmatter(path, reader, |book, text| mobi_pages(book, text).ok()).map(CpuResponse::Inspection)
         }
-        BookTask::Thumbnail { extension } => thumbnail::generate_thumbnail_with_pdf_renderer(&extension, reader, thumbnail::render_pdf_cover).map(CpuResponse::Thumbnail),
+        BookTask::Thumbnail { format } => thumbnail::generate_thumbnail(format, reader).map(CpuResponse::Thumbnail),
     }
 }
 

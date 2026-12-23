@@ -102,7 +102,6 @@ async fn another_accounts_book_requires_upload_even_with_a_forged_lifecycle() {
     assert!(matches!(assets.thumbnail_presence("alice", &local_library, &[hash]).await, Err(AssetError::Forbidden)));
     assert!(matches!(assets.thumbnail("alice", &local_library, &hash).await, Err(AssetError::Forbidden)));
     assert!(matches!(assets.put_thumbnail("alice", &local_library, &hash, b"cover").await, Err(AssetError::Forbidden)));
-    assert!(matches!(assets.remove_thumbnail("alice", &local_library, &hash).await, Err(AssetError::Forbidden)));
     for kind in [AssetKind::Thumbnail, AssetKind::Thumbnail] {
         assert!(matches!(assets.open_from("alice", &local_library, kind, &hash, 0).await, Err(AssetError::Forbidden)));
         assert!(matches!(assets.put("alice", &local_library, kind, &hash, Some(5), Box::new(Cursor::new(b"cover"))).await, Err(AssetError::Forbidden)));

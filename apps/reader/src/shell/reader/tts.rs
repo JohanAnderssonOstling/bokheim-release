@@ -3,7 +3,7 @@ use super::{Document, ReaderView};
 use crate::shell::tts;
 use audiobook_player::{Playback, PlaybackHost};
 use gpui::{App, Context};
-use reader_speech::{FIRST_CHUNK_CHARS, SpeechEvent};
+use reader_speech::{MAX_CHUNK_CHARS, SpeechEvent};
 use std::time::Duration;
 
 mod source;
@@ -298,7 +298,7 @@ impl ReaderView {
     fn follow_tts_item(&mut self, index: usize, generation: u64, cx: &mut Context<Self>) {
         let language = self.tts.chunk_language(cx);
         let Some(source) = &mut self.tts.source.text else { return };
-        if let Some(chunk) = source.chunk(&self.document, generation, index, 0, FIRST_CHUNK_CHARS, &language, cx) {
+        if let Some(chunk) = source.chunk(&self.document, generation, index, 0, MAX_CHUNK_CHARS, &language, cx) {
             source.follow(&self.document, chunk.marker, cx);
         }
     }

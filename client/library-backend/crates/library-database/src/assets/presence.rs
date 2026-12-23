@@ -1,18 +1,17 @@
 use super::TransfersSql;
 use crate::*;
 use content_address::BookId;
-use library_model::BlobKind;
 
 impl Database {
-    /// Records that the server already holds these bytes.
-    pub fn record_remote_asset(&self, kind: BlobKind, hash: &BookId) -> Result<(), DatabaseError> {
-        self.connection.record_remote_asset(kind.storage(), hash)?;
+    /// Records that the server already holds this book's bytes.
+    pub fn record_remote_book(&self, hash: &BookId) -> Result<(), DatabaseError> {
+        self.connection.record_remote_book(hash)?;
         Ok(())
     }
 
-    /// Forgets server-side presence, e.g. after a local edit.
-    pub fn forget_remote_asset(&self, kind: BlobKind, hash: &BookId) -> Result<(), DatabaseError> {
-        self.connection.forget_remote_asset(kind.storage(), hash)?;
+    /// Forgets that the server holds this book's bytes, e.g. after a local edit.
+    pub fn forget_remote_book(&self, hash: &BookId) -> Result<(), DatabaseError> {
+        self.connection.forget_remote_book(hash)?;
         Ok(())
     }
 

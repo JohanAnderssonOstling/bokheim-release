@@ -1,6 +1,6 @@
 //! Resolved artwork persisted separately from the read-only metadata snapshot.
-use crate::poisoned;
 use crate::error;
+use crate::poisoned;
 use crate::query::run_database;
 use crate::schema::now_ms;
 use crate::{MetadataError, MetadataService};
@@ -35,7 +35,7 @@ fn request_lock(key: String) -> Result<Arc<AsyncMutex<()>>, MetadataError> {
 
 impl MetadataService {
     pub(crate) fn cached_cover(&self, id: &str) -> Result<Option<Vec<u8>>, MetadataError> {
-        self.state.demand.lock().map_err(poisoned)?.query_row("SELECT bytes FROM resolved_cover WHERE id=?1", [id], |r| r.get(0)).optional().map_err(error)
+        self.state.cache.lock().map_err(poisoned)?.query_row("SELECT bytes FROM resolved_cover WHERE id=?1", [id], |r| r.get(0)).optional().map_err(error)
     }
 
     // Presence checks avoid reading and allocating the cached image itself.
@@ -44,7 +44,7 @@ impl MetadataService {
         run_database(self.clone(), move |service| {
             let (found, missing): (bool, bool) = service
                 .state
-                .demand
+                .cache
                 .lock()
                 .map_err(poisoned)?
                 .query_row("SELECT EXISTS(SELECT 1 FROM resolved_cover WHERE id=?1),EXISTS(SELECT 1 FROM cover_miss WHERE id=?1 AND retry_after_ms>?2)", rusqlite::params![id, now_ms()], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -66,7 +66,7 @@ impl MetadataService {
         run_database(self.clone(), move |service| {
             service
                 .state
-                .demand
+                .cache
                 .lock()
                 .map_err(poisoned)?
                 .execute("INSERT INTO cover_miss VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET retry_after_ms=excluded.retry_after_ms", rusqlite::params![id, now_ms().saturating_add(MISS_TTL_MS)])
@@ -81,7 +81,7 @@ impl MetadataService {
         if bytes.is_empty() || bytes.len() > MAX_BYTES {
             return Err(MetadataError::from("invalid artwork size"));
         }
-        self.state.demand.lock().map_err(poisoned)?.execute("INSERT OR IGNORE INTO resolved_cover VALUES(?1,?2)", rusqlite::params![id, bytes]).map_err(error)?;
+        self.state.cache.lock().map_err(poisoned)?.execute("INSERT OR IGNORE INTO resolved_cover VALUES(?1,?2)", rusqlite::params![id, bytes]).map_err(error)?;
         Ok(Some(CoverSource { id: id.to_owned() }))
     }
 
@@ -182,9 +182,7 @@ mod tests {
     async fn cached_artwork_does_not_wait_for_another_download() {
         let dir = tempfile::tempdir().unwrap();
         let input = snapshot_from(dir.path(), &[], &[], &[]);
-        let answers = dir.path().join("answers.sqlite");
-        crate::build_answers(&input, None, None, None, &answers).unwrap();
-        let service = MetadataService::open(&answers, &dir.path().join("demand.sqlite")).unwrap();
+        let service = MetadataService::open(&input, &dir.path().join("demand.sqlite")).unwrap();
         service.save_cover("isbn-9780306406157", b"retained cover".to_vec()).unwrap();
         let _download = OPEN_LIBRARY.lock().await;
         let cover = tokio::time::timeout(Duration::from_secs(1), service.resolve_isbn_cover_at(&["9780306406157".into()], "http://127.0.0.1:1")).await.unwrap().unwrap().unwrap();

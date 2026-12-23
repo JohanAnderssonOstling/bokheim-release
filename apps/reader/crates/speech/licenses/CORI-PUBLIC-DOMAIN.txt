@@ -1,0 +1,10 @@
+Cori (high)
+
+Voice: Cori Samuel. Model trained from scratch by Bryce Beattie.
+The model author lists Cori high as public domain.
+Source: https://brycebeattie.com/files/tts/
+Dataset: LibriVox recordings, https://librivox.org
+The original Piper MODEL_CARD is included in this package.
+
+Modified by Bokheim to reduce RAM use and converted to ORT.
+Trained weights unchanged.

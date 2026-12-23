@@ -20,8 +20,8 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::profiler::Stage;
 use gpui::{
-    AnyElement, App, Bounds, Context, ElementId, EventEmitter, Font, Hsla, PAGE_SCROLL_DURATION, PAGE_WHEEL_REPEAT_INTERVAL as SCROLL_REPEAT_INTERVAL, Pixels, Point, Rems, Render, ScrollDelta, ScrollWheelEvent, SharedString,
-    Size, SwipePreview, TouchPhase, TouchpadNavigation, WeakEntity, Window, div, ease_in_out, page_wheel_ready, point, touch_page_settle_duration, touch_page_settle_easing,
+    AnyElement, App, Bounds, Context, ElementId, EventEmitter, Font, Hsla, PAGE_SCROLL_DURATION, PAGE_WHEEL_REPEAT_INTERVAL as SCROLL_REPEAT_INTERVAL, Pixels, Point, Rems, Render, ScrollDelta, ScrollWheelEvent, SharedString, Size,
+    SwipePreview, TouchPhase, TouchpadNavigation, WeakEntity, Window, div, ease_in_out, page_wheel_ready, point, touch_page_settle_duration, touch_page_settle_easing,
 };
 use web_time::Instant;
 
@@ -382,6 +382,9 @@ pub struct Paginator {
     visible_page: Option<VisiblePage>,
     /// Keep controls stable while refreshed children await layout.
     last_page_availability: (bool, bool),
+    has_more: bool,
+    /// A page turn waiting for items, with the revision before the request.
+    pending_next: Option<(PaginatorAxis, usize)>,
     children_revision: usize,
     prefetched: Option<PrefetchKey>,
     animate_page_transitions: bool,
@@ -452,6 +455,8 @@ pub enum PaginatorEvent {
     SelectionChanged,
     /// The displayed page or its readiness for loading more data changed.
     PageChanged,
+    /// More items can fit, or a requested page needs more items.
+    MoreItemsNeeded,
 }
 
 impl EventEmitter<PaginatorEvent> for Paginator {}
@@ -462,6 +467,14 @@ impl Paginator {
         self.prefetched = None;
         self.warmed_page = None;
         self.warm_request = None;
+    }
+
+    /// Recompute a child's height after asynchronous content changes.
+    pub fn invalidate_child_height(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.data.measured_heights.borrow_mut().remove(&index).is_some() {
+            self.invalidate_layout();
+            cx.notify();
+        }
     }
 
     pub fn drag_state(&self) -> PaginatorState {
@@ -484,6 +497,8 @@ impl Paginator {
             direction: AssignmentDirection::Forward,
             visible_page: None,
             last_page_availability: (false, false),
+            has_more: false,
+            pending_next: None,
             children_revision: 0,
             prefetched: None,
             animate_page_transitions: !cfg!(feature = "kobo"),
@@ -641,6 +656,7 @@ impl Paginator {
         let page_availability = (self.has_previous(), self.has_next());
         let transition = self.transition.take();
         let content_height = self.content_height;
+        let pending_next = self.pending_next;
         // Compare the restored selection with the original, not the temporary
         // empty selection used while replacing the groups.
         let selection = std::mem::take(&mut self.selection);
@@ -650,6 +666,7 @@ impl Paginator {
         self.direction = direction;
         self.transition = transition;
         self.content_height = content_height;
+        self.pending_next = pending_next;
         if !self.data.children.is_empty() {
             self.last_page_availability = page_availability;
         }
@@ -669,6 +686,7 @@ impl Paginator {
         self.data = Rc::new(PaginatorData::new(groups, content));
         self.measurements = None;
         self.child_offset = 0;
+        self.pending_next = None;
         // The children are different books now, so a retained index would point
         // the cursor at something the reader never put it on.
         self.cursor = None;
@@ -696,10 +714,20 @@ impl Paginator {
         self.turn_page(AssignmentDirection::Backward, axis, cx)
     }
 
-    /// Enter a newly loaded preceding batch at its last page.
     pub fn show_last_page(&mut self, cx: &mut Context<Self>) {
+        self.pending_next = None;
         self.child_offset = self.data.children.len().saturating_sub(1);
         self.direction = AssignmentDirection::Backward;
+        self.visible_page = None;
+        self.prefetched = None;
+        self.cancel_page_transition();
+        cx.notify();
+    }
+
+    pub fn show_first_page(&mut self, cx: &mut Context<Self>) {
+        self.pending_next = None;
+        self.child_offset = 0;
+        self.direction = AssignmentDirection::Forward;
         self.visible_page = None;
         self.prefetched = None;
         self.cancel_page_transition();
@@ -710,12 +738,57 @@ impl Paginator {
         self.turn_page(AssignmentDirection::Forward, axis, cx)
     }
 
+    /// The owner can append more items to the current list.
+    pub fn set_has_more(&mut self, has_more: bool, cx: &mut Context<Self>) {
+        if self.has_more != has_more {
+            self.has_more = has_more;
+            cx.emit(PaginatorEvent::PageChanged);
+            cx.notify();
+        }
+        if let Some((axis, revision)) = self.pending_next
+            && self.page_turn_ready()
+        {
+            if self.visible_page.is_some_and(|page| page.last_child + 1 < self.data.children.len()) {
+                self.pending_next = None;
+                self.next_with_axis(axis, cx);
+            } else if !has_more && self.children_revision != revision {
+                self.pending_next = None;
+            }
+        }
+        if has_more && ((self.pending_next.is_some() && self.page_turn_ready()) || self.needs_more_content()) {
+            self.request_more(cx);
+        }
+    }
+
+    fn request_more(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.has_more {
+            self.has_more = false;
+            cx.emit(PaginatorEvent::MoreItemsNeeded);
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
     fn turn_page(&mut self, direction: AssignmentDirection, axis: PaginatorAxis, cx: &mut Context<Self>) -> bool {
+        if direction == AssignmentDirection::Backward {
+            self.pending_next = None;
+        }
         if !self.allows_axis(axis) || self.transition.is_some() {
             return false;
         }
-        let Some(page) = self.visible_page else { return false };
-        let Some(offset) = page.adjacent_offset(direction, self.data.children.len()) else { return false };
+        let Some(page) = self.visible_page else {
+            return self.data.children.is_empty() && direction == AssignmentDirection::Forward && self.request_more(cx);
+        };
+        let Some(offset) = page.adjacent_offset(direction, self.data.children.len()) else {
+            if direction == AssignmentDirection::Forward && self.has_more {
+                self.pending_next = (!self.needs_more_content()).then_some((axis, self.children_revision));
+                return self.request_more(cx);
+            }
+            return false;
+        };
+        self.pending_next = None;
         self.clear_selection(cx);
         self.capture_page_transition(direction, axis, page);
         let warmed = self
@@ -862,7 +935,11 @@ impl Paginator {
             return self.place_cursor(self.visible_page.map_or(0, |page| page.first_child), cx);
         };
         let Some(target) = self.cursor_target(current, movement) else {
-            return false;
+            let direction = match movement {
+                CursorMove::Left | CursorMove::Up => AssignmentDirection::Backward,
+                CursorMove::Right | CursorMove::Down => AssignmentDirection::Forward,
+            };
+            return self.turn_page(direction, self.flow_axis, cx);
         };
         self.place_cursor(target, cx)
     }
@@ -905,8 +982,7 @@ impl Paginator {
             CursorMove::Down => row_index + 1,
             _ => return None,
         };
-        rows
-            .get(target_row)?
+        rows.get(target_row)?
             .items
             .iter()
             .min_by(|a, b| {
@@ -956,21 +1032,42 @@ impl Paginator {
         self.data.children.is_empty()
     }
 
-    /// Whether a measured page exists before the page currently on screen.
+    /// Whether a loaded page exists before this page.
     /// Unlike `can_previous`, this remains stable while a transition runs.
     pub fn has_previous(&self) -> bool {
         self.visible_page.or_else(|| self.transition.as_ref().map(|transition| transition.outgoing_page)).map_or(self.last_page_availability.0, |page| page.first_child > 0)
     }
 
-    /// Whether a measured page exists after the page currently on screen.
+    /// Whether a loaded page or more items exist after this page.
     /// Unlike `can_next`, this remains stable while a transition runs.
     pub fn has_next(&self) -> bool {
-        self.visible_page.or_else(|| self.transition.as_ref().map(|transition| transition.outgoing_page)).map_or(self.last_page_availability.1, |page| page.last_child.saturating_add(1) < self.data.children.len())
+        self.has_more || self.visible_page.or_else(|| self.transition.as_ref().map(|transition| transition.outgoing_page)).map_or(self.last_page_availability.1, |page| page.last_child.saturating_add(1) < self.data.children.len())
     }
 
     /// Defer asynchronous page turns until layout and any animation settle.
     pub fn page_turn_ready(&self) -> bool {
         self.visible_page.is_some() && self.transition.is_none()
+    }
+
+    /// Whether more children can fit on the last loaded page.
+    fn needs_more_content(&self) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        let (Some(key), Some(measurements), Some(height)) = (&self.prefetched, &self.measurements, self.content_height) else { return false };
+        if !self.page_turn_ready() || key.page.last_child + 1 != self.data.children.len() {
+            return false;
+        }
+        let geometries = geometry::group_geometries(&self.data, key.width, key.rem_size);
+        let Some(row) = geometry::forward_rows(&self.data, &measurements.widths, &geometries, key.page.first_child, key.rem_size).last() else { return false };
+        let group = self.data.groups[row.group_index];
+        let geometry = geometries[row.group_index];
+        let room_in_row = if group.policy.intrinsic {
+            row.items.last().is_some_and(|item| item.bounds.right() + geometry.column_gap + item.bounds.size.width <= geometry.leading + geometry.child_width)
+        } else {
+            (group.end - group.start) % geometry.columns != 0
+        };
+        room_in_row || height + group.policy.row_gap + row.height <= key.height
     }
 
     pub fn page_child_range(&self) -> Option<Range<usize>> {
@@ -1131,6 +1228,7 @@ impl Paginator {
             return;
         }
         self.content_height = Some(content_height);
+        cx.emit(PaginatorEvent::PageChanged);
         // A settled page has already painted at this height. Only an active
         // vertical pan uses it to change what the next frame draws.
         if self.transition.is_some() {
@@ -1138,11 +1236,12 @@ impl Paginator {
         }
     }
 
-    fn update_prefetched(&mut self, key: PrefetchKey) -> bool {
+    fn update_prefetched(&mut self, key: PrefetchKey, cx: &mut Context<Self>) -> bool {
         if self.children_revision != key.children_revision || self.prefetched.as_ref() == Some(&key) {
             return false;
         }
         self.prefetched = Some(key);
+        cx.emit(PaginatorEvent::PageChanged);
         true
     }
 

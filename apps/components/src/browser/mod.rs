@@ -8,7 +8,7 @@ pub mod trash;
 pub use crate::standard::settings_choice::{browser_settings_page, browser_settings_pair};
 pub use crate::standard::states::{browser_actionable_empty, browser_inline_note, browser_loading_message, browser_state_overlay};
 pub use crate::standard::settings_choice::{SettingsContentWidth, browser_settings_compact_row, browser_settings_content, browser_settings_group_error, settings_stack};
-pub use crate::standard::bars::{bottom_bar, selection_bar, topbar, ruled_topbar};
+pub use crate::standard::bars::{bottom_bar, selection_bar, topbar, ruled_topbar, ruled_topbar_action};
 use crate::{ContentLayout, NAV_RAIL_SIZE_REM, action_button, column, full_size_column, icon_button, path_label, row, section_title};
 use gpui::Pixels;
 use gpui_component::Selectable;
@@ -63,6 +63,7 @@ pub enum NavigationIcon {
     Books,
     Folder,
     Tags,
+    Stack,
     User,
     Trash2,
     Building2,
@@ -78,6 +79,7 @@ pub fn navigation_icon(icon: NavigationIcon) -> Icon {
         NavigationIcon::Books => "icons/navigation/books.svg",
         NavigationIcon::Folder => "icons/navigation/folder.svg",
         NavigationIcon::Tags => "icons/navigation/tags.svg",
+        NavigationIcon::Stack => "icons/navigation/stack.svg",
         NavigationIcon::User => "icons/navigation/user.svg",
         NavigationIcon::Trash2 => "icons/navigation/trash-2.svg",
         NavigationIcon::Building2 => "icons/navigation/building-2.svg",
@@ -178,7 +180,7 @@ pub fn browser_topbar_left() -> Div {
 /// is `None` on native mobile, where the OS back button/gesture already does
 /// the same thing — see `has_native_back_button`.
 pub fn mobile_navigation_heading(title: impl IntoElement, back: Option<Button>, theme: BrowserTheme) -> Div {
-    div().flex_1().min_w_0().row(SPACE_SM).when(!cfg!(feature = "kobo"), |heading| heading.pl(px(SPACE_MD))).children(back).text_color(theme.text).child(section_title(title).flex_1().min_w_0().flex().truncate())
+    div().flex_1().min_w_0().row(SPACE_SM).when(!cfg!(feature = "kobo"), |heading| heading.pl(px(if crate::touch_ui() { CONTENT_INSET } else { SPACE_MD }))).children(back).text_color(theme.text).child(section_title(title).flex_1().min_w_0().flex().truncate())
 }
 
 /// A heading title that opens a menu: the title as it always reads, with a
@@ -257,6 +259,22 @@ pub fn browser_settings_path_button(id: impl Into<ElementId>, path: impl Into<Sh
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_middle().child(path))
 }
 
+/// A path setting's value as plain text beside the button that changes it, so
+/// the value reads as a value and the action says what it does. Without a path
+/// the placeholder keeps the row in place, and the table below does not move
+/// once the path arrives.
+pub fn browser_settings_path_value(id: impl Into<ElementId>, path: Option<&str>, placeholder: &'static str, change: Button, theme: BrowserTheme) -> Div {
+    let value = match path {
+        Some(path) => {
+            let path = SharedString::from(path_label(Path::new(path)));
+            let tooltip = path.clone();
+            div().id(id).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_middle().tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)).child(path)
+        }
+        None => div().id(id).text_color(theme.text_muted).child(placeholder),
+    };
+    row(SPACE_SM).flex_auto().min_w_0().max_w_full().justify_end().text_size(rems(TEXT_SM)).child(value).child(change)
+}
+
 /// Show a compact path until the user focuses the editor. The input stays
 /// mounted and retains its original value for editing and file operations.
 pub fn browser_path_input(id: impl Into<ElementId>, state: &Entity<InputState>, disabled: bool, theme: BrowserTheme, window: &Window, cx: &App) -> Div {
@@ -285,7 +303,7 @@ pub fn browser_shell(content: AnyElement, heading: Option<Div>, navigation: AnyE
     let content = library_section_content().h_full().children(heading).child(crate::remaining_space_column().relative().child(content));
     let footer = footer.map(|footer| div().w_full().flex_none().child(footer));
     let page = if crate::uses_mobile_navigation(window) {
-        library_section_content().child(content).children(footer).child(navigation)
+        library_section_content().child(content).children(footer).when(!crate::keyboard_visible(window), |page| page.child(navigation))
     } else {
         browser_body().when(split, |body| body.gap(px(SPACE_SM))).child(navigation).child(content.children(footer))
     };

@@ -324,15 +324,15 @@ sudo caddy validate --envfile /etc/bokheim/caddy.env --config /etc/caddy/Caddyfi
 sudo systemctl enable --now bokheim-sync.service
 sudo systemctl enable caddy.service
 sudo systemctl restart caddy.service
-curl --fail https://api.bokheim.se/api/health
+curl --fail https://api.bokheim.se/api/ready
 curl --fail https://meta.bokheim.se/health
 ```
 
 The expected health response is `ok`. Bokheim clients use the fixed production
 origin `https://api.bokheim.se`; there is no end-user server URL setting.
 
-`/api/live` reports only that the process is serving HTTP. `/api/ready` and the
-backwards-compatible `/api/health` additionally require a working PostgreSQL
+`/api/live` reports only that the process is serving HTTP. `/api/ready`
+additionally requires a working PostgreSQL
 connection and writable, syncable book and thumbnail storage. Deployment and
 monitoring must use readiness when deciding whether the server can accept work.
 Readiness results are cached for five seconds so frequent or concurrent probes

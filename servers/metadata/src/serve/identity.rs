@@ -10,25 +10,12 @@ pub(super) fn validate_query(query: &EditionIdentityQuery) -> Result<(), Metadat
     Ok(())
 }
 
-/// An unresolved work never starts an edition-title search. Independent
-/// LC/Wikidata records may still supply subjects without choosing an edition.
-pub(super) fn resolve_authority(connection: &Connection, query: &EditionIdentityQuery) -> Result<EditionIdentityResult, MetadataError> {
-    let status = if NormalizedTitle::new(&query.title).full.is_empty() { IdentityStatus::InsufficientMetadata } else { IdentityStatus::NoMatch };
-    let mut result = identity_result(&query.query_id, status, None, vec![], false);
-    result.authority_subjects = authority(connection, query)?;
-    Ok(result)
-}
-
-pub(super) fn identity_result(id: &str, status: IdentityStatus, matched: Option<EditionIdentityMatch>, candidates: Vec<EditionIdentityMatch>, candidates_truncated: bool) -> EditionIdentityResult {
-    EditionIdentityResult { query_id: id.into(), status, matched, candidates, candidates_truncated, authority_subjects: None, sibling_subjects: None }
-}
-
 pub(super) fn authority(connection: &Connection, query: &EditionIdentityQuery) -> Result<Option<metadata_contract::AuthoritySubjectMatch>, MetadataError> {
     if query.authors.is_empty() {
         return Ok(None);
     }
     let normalized = NormalizedTitle::new(&query.title);
-    let mut stmt = connection.prepare_cached("SELECT codes FROM authority_title WHERE key=?1 AND source=?2 ORDER BY control_number LIMIT 129").map_err(error)?;
+    let mut stmt = connection.prepare_cached("SELECT codes FROM authorities.authority_title WHERE key=?1 AND source=?2 ORDER BY control_number LIMIT 129").map_err(error)?;
     for provider in ["library_of_congress", "wikidata"] {
         let mut groups = vec![];
         let mut wikidata = BTreeMap::new();

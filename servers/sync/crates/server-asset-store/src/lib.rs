@@ -6,7 +6,6 @@ use std::mem::take;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use std::time::Instant;
 use thumbnail_contract::MAX_THUMBNAIL_BYTES;
 use tokio::fs::File;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom};
@@ -497,13 +496,6 @@ impl FsAssetStore {
         Ok(Some(bytes))
     }
 
-    pub async fn remove_thumbnail(&self, user_id: &str, hash: &BookId) -> Result<(), AssetError> {
-        match tokio::fs::remove_file(self.path(user_id, AssetKind::Thumbnail, hash)?).await {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(AssetError::Storage(error.to_string())),
-        }
-    }
 
     pub async fn open_from(&self, user_id: &str, kind: AssetKind, hash: &BookId, offset: u64) -> Result<Option<StoredAsset>, AssetError> {
         let mut file = match File::open(self.path(user_id, kind, hash)?).await {
@@ -581,22 +573,14 @@ impl FsAssetStore {
         // Open synchronously so cancellation cannot race an offloaded create
         // operation and strand a file after the cleanup guard has run.
         let mut file = File::from_std(std::fs::File::create(temp.path()).map_err(|error| AssetError::Storage(error.to_string()))?);
-        let stream_started = Instant::now();
-        let mut read_time = std::time::Duration::ZERO;
-        let mut write_time = std::time::Duration::ZERO;
-        let measure = tracing::enabled!(target: "sync_performance", tracing::Level::DEBUG);
         let mut total = 0_u64;
         let mut book_hasher = (kind == AssetKind::Book).then(blake3::Hasher::new);
         let mut buffer = vec![0_u8; 64 * 1024];
         loop {
-            let read_started = measure.then(Instant::now);
             let count = match reader.read(&mut buffer).await {
                 Ok(count) => count,
                 Err(error) => return Err(AssetError::InvalidInput(error.to_string())),
             };
-            if let Some(started) = read_started {
-                read_time += started.elapsed();
-            }
             if count == 0 {
                 break;
             }
@@ -610,11 +594,7 @@ impl FsAssetStore {
             if kind.max_bytes().is_some_and(|limit| total > limit) {
                 return Err(AssetError::TooLarge { limit: kind.max_bytes().unwrap_or(u64::MAX) });
             }
-            let write_started = measure.then(Instant::now);
             file.write_all(&buffer[..count]).await.map_err(|error| AssetError::Storage(error.to_string()))?;
-            if let Some(started) = write_started {
-                write_time += started.elapsed();
-            }
         }
         if expected_len.is_some_and(|expected| total != expected) {
             return Err(AssetError::LengthMismatch { expected: expected_len.unwrap_or(0), actual: total });
@@ -624,14 +604,11 @@ impl FsAssetStore {
                 return Err(AssetError::HashMismatch);
             }
         }
-        tracing::debug!(target: "sync_performance", phase = "receive_hash_write", bytes = total, elapsed_ms = stream_started.elapsed().as_secs_f64() * 1000.0, read_ms = read_time.as_secs_f64() * 1000.0, write_ms = write_time.as_secs_f64() * 1000.0);
-        let durable_started = Instant::now();
         file.flush().await.map_err(|error| AssetError::Storage(error.to_string()))?;
         drop(file);
         let durable_file = tokio::fs::OpenOptions::new().write(true).open(temp.path()).await.map_err(|error| AssetError::Storage(error.to_string()))?;
         durable_file.sync_all().await.map_err(|error| AssetError::Storage(error.to_string()))?;
         drop(durable_file);
-        tracing::debug!(target: "sync_performance", phase = "file_flush_fsync", elapsed_ms = durable_started.elapsed().as_secs_f64() * 1000.0);
         Ok(StagedAsset { temp, final_path, kind, total, checksum, _permit: permit, catalog_pin: checksum.and_then(|checksum| self.catalog_pin(&checksum)) })
     }
 }
@@ -844,10 +821,6 @@ mod tests {
             assert_eq!(&actual, expected, "each account has its own latest cover bytes");
         }
         store.put("alice", AssetKind::Thumbnail, &hash, None, reader(first.clone())).await.unwrap();
-        store.remove_thumbnail("alice", &hash).await.unwrap();
-        store.remove_thumbnail("alice", &hash).await.unwrap();
-        assert!(store.size("alice", AssetKind::Thumbnail, &hash).await.unwrap().is_none());
-        assert!(store.size("bob", AssetKind::Thumbnail, &hash).await.unwrap().is_some());
 
         // The server intentionally does not inspect cover contents. Clients
         // validate and decode within their own limits before display.

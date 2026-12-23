@@ -1,5 +1,8 @@
 //! Book information, detail loading, and dismissal before commands.
-use super::{SelectionAction, mobile_context_menu::{ContextMenu, OverlayContent}};
+use super::{
+    SelectionAction,
+    mobile_context_menu::{ContextMenu, OverlayContent},
+};
 use crate::library::operations::BookCommands;
 use crate::ui::notify_error;
 use book_model::AuthorId;
@@ -32,10 +35,10 @@ impl BookOverlay {
         (overlay.state.clone(), Box::new(move |window, cx| overlay.render(window, cx)))
     }
 
-    fn overlay_command_button(&self, action: &SelectionAction, overlay: &Entity<ContextMenu>, theme: components::BrowserTheme) -> Button {
+    fn overlay_command_button(&self, action: &SelectionAction, overlay: &Entity<ContextMenu>, stacked: bool, theme: components::BrowserTheme) -> Button {
         let book = &self.book;
         let id = SharedString::from(format!("book-overlay-{}-{}", action.id, book.key()));
-        let button = action.command_button(id, matches!(action.id, "open" | "add"), theme);
+        let button = action.command_button(id, matches!(action.id, "open" | "add"), stacked, theme);
         let button = if action.id == "remove" { button.tooltip(if book.source_directory.is_some() { text!(browse::remove_from_this_folder_and_to_trash_if_it_is_in_no) } else { text!(browse::move_to_trash) }) } else { button };
         let overlay = overlay.clone();
         let action = action.clone();
@@ -109,10 +112,10 @@ impl BookOverlay {
             facts.push(SharedString::from(crate::ui::spoken_duration(duration)));
         }
         if book.library_file().is_none() {
-            if matches!(book.source, BookSource::ExternalCatalog { downloadable: false, .. }) {
-                facts.push(text!(browse::not_offered_for_download).into());
-            } else if self.commands.ui.backend().catalog_book_held(book.source) {
+            if self.commands.ui.backend().catalog_book_held(book.source) {
                 facts.push(text!(browse::in_your_library).into());
+            } else if matches!(book.source, BookSource::ExternalCatalog { downloadable: false, .. }) {
+                facts.push(text!(browse::not_offered_for_download).into());
             }
         }
         if !facts.is_empty() {
@@ -130,21 +133,28 @@ impl BookOverlay {
 
         let headline = self.overlay_headline(&overlay, theme);
         let body = self.overlay_body(&overlay, theme, cx);
-        let mut actions: Vec<Button> = commands.iter().map(|action| self.overlay_command_button(action, &overlay, theme)).collect();
+        let (primary, others): (Vec<_>, Vec<_>) = commands.iter().partition(|action| matches!(action.id, "open" | "add"));
+        let mut primary = primary.first().map(|action| self.overlay_command_button(action, &overlay, false, theme));
+        let mut actions: Vec<Button> = others.into_iter().map(|action| self.overlay_command_button(action, &overlay, true, theme)).collect();
         if matches!(book.source, BookSource::ExternalCatalog { downloadable: false, .. }) {
             let url = self.detail.external_url.clone();
             let label = if url.as_deref().is_some_and(|url| url.starts_with("https://litteraturbanken.se/")) { text!(browse::open_on_litteraturbanken) } else { text!(browse::open_at_source) };
             let overlay = overlay.clone();
-            actions.push(components::primary_button("book-overlay-open-source").label(label).icon(IconName::ExternalLink).disabled(url.is_none()).on_click(move |_, window, cx| {
+            let open_source = components::primary_button("book-overlay-open-source").label(label).icon(IconName::ExternalLink).disabled(url.is_none()).on_click(move |_, window, cx| {
                 if let Some(url) = &url {
                     overlay.update(cx, |overlay, cx| overlay.dismiss_in(window, cx));
                     cx.open_url(url);
                 }
-            }));
+            });
+            // A book that cannot be downloaded is opened at its source; any
+            // other main command still belongs with the remaining actions.
+            if let Some(previous) = primary.replace(open_source) {
+                actions.insert(0, previous);
+            }
         }
         let state = self.state.clone();
         let on_dismiss = window.handler_for(&overlay, move |overlay, window, cx| overlay.dismiss_content(&state, window, cx));
-        components::book_overlay(format!("book-overlay-{}", book.key()), &self.state, headline, body, actions, on_dismiss, window, cx)
+        components::book_overlay(format!("book-overlay-{}", book.key()), &self.state, headline, body, primary, actions, on_dismiss, window, cx)
     }
 }
 

@@ -26,7 +26,7 @@ impl Database {
             Self::record_browser_book_file(transaction, hash, &file)?;
             freeze_content(transaction, hash, checksum, Some(size_bytes))?;
             transaction.transfer_observe_stored_book(&hash, &checksum)?;
-            transaction.record_remote_asset(library_model::BlobKind::Book.storage(), &hash)?;
+            transaction.record_remote_book(&hash)?;
             transaction.shared_request_thumbnail(&hash)?;
             Ok(())
         })

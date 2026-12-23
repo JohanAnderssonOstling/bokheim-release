@@ -30,13 +30,6 @@ pub struct BookRegistration {
     pub published: PublishedStagedBook,
 }
 
-impl BookRegistration {
-    /// Prefer a catalog answer for these exact bytes, then supplied download data.
-    pub(crate) fn catalog_record(&self, supplied: Option<BookRecord>) -> Result<Option<BookRecord>, DatabaseError> {
-        Ok(self.content.byte_checksum().map(|checksum| crate::catalog::import_record(checksum, self.format)).transpose()?.flatten().or(supplied))
-    }
-}
-
 impl Database {
     /// Apply reader state after the file and book have been registered.
     pub fn apply_import_reader_state(&self, book_id: BookId, reader: ReaderImportState) -> Result<Option<DatabaseError>, DatabaseError> {
@@ -45,7 +38,6 @@ impl Database {
 
     /// Register a placed book and save catalog metadata before enrichment starts.
     pub fn register_book(&self, registration: BookRegistration, match_names: bool, catalog_record: Option<BookRecord>) -> Result<bool, DatabaseError> {
-        let catalog_record = registration.catalog_record(catalog_record)?;
         let book_id = registration.book_id;
         self.write(|tx| {
             tx.shared_advance_scanner_sequence(|row| row.get::<_, i64>(0))?;
@@ -96,6 +88,9 @@ impl WriteTransaction<'_> {
             let addition = prepare(*book_id, addition)?;
             self.ingestion_ensure_book(book_id)?;
             record_local(self, LibraryStateEntry::BookAdd { book_id: *book_id, value: addition })?;
+        }
+        if let Some(inspected) = metadata.take() {
+            crate::books::inspection::apply_file_collections(self, *book_id, inspected.record.metadata.book.collections)?;
         }
         record_local(self, LibraryStateEntry::BookLifecycle { book_id: *book_id, value: BookLifecycleState::Present })?;
         crate::projection::add_book_membership(self, parent_id, book_id)

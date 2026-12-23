@@ -5,7 +5,6 @@ use crate::DatabaseError;
 use crate::sync::apply::{SubjectProjection, project_subjects, retained_subject_concepts};
 use crate::sync::storage_i64;
 use book_model::{base_language, browse_text};
-use client_platform_runtime::profiling::ProfileSpan;
 use content_address::BookId;
 use library_replica::{BookAddition, BookDetails};
 use rusqlite::{limits::Limit, params_from_iter, types::Value};
@@ -31,7 +30,6 @@ fn placeholders(rows: usize, width: usize) -> String {
 fn write_rows<const N: usize>(tx: &WriteTransaction<'_>, rows: &[[Value; N]], prefix: &str, suffix: &str) -> Result<(), DatabaseError> {
     for chunk in rows.chunks(batch_rows(tx, N)?) {
         let sql = format!("{prefix}{}{suffix}", placeholders(chunk.len(), N));
-        let _profile = ProfileSpan::new("metadata_sql", prefix);
         tx.execute(&sql, params_from_iter(chunk.iter().flatten()))?;
     }
     Ok(())
@@ -120,7 +118,6 @@ pub(super) fn project<'a>(tx: &WriteTransaction<'_>, inputs: impl Iterator<Item 
     if inputs.is_empty() {
         return Ok(());
     }
-    let preparing = ProfileSpan::new("metadata_table_preparation", "projection");
     // Resolve local row IDs once per group instead of embedding hash lookups
     // in every credit, language and subject write. Missing books stay absent.
     let mut ids = HashMap::<BookId, i64>::new();
@@ -138,11 +135,15 @@ pub(super) fn project<'a>(tx: &WriteTransaction<'_>, inputs: impl Iterator<Item 
     let mut credit_counts = Vec::new();
     let mut credits = Vec::new();
     let mut languages = Vec::new();
+    let mut collections = Vec::new();
     let mut subjects = SubjectRows::default();
     for (hash, addition) in inputs {
         let Some(&id) = ids.get(hash) else { continue };
         let empty = BookDetails::default();
         let metadata = addition.map_or(&empty, |addition| &addition.record.metadata);
+        // Old replicated additions can arrive after this device's SQL upgrade.
+        // The validated state envelope begins with field 1 and version 42.
+        tx.execute("INSERT OR IGNORE INTO collection_inspection_pending SELECT state_key FROM sync_state_version WHERE state_kind='book_add' AND state_key=?1 AND state_subkey='' AND substr(body,1,2)=x'082a'", [*hash])?;
         let projected = project_subjects(metadata.book.subjects.clone());
         let resolved = tx.resolve_credits(&metadata.contributors, true)?;
         let title = addition.map(|_| metadata.title.clone());
@@ -160,8 +161,10 @@ pub(super) fn project<'a>(tx: &WriteTransaction<'_>, inputs: impl Iterator<Item 
             languages.push([id.into(), language.into()]);
         }
         subjects.add(tx, id, &projected)?;
+        for collection in book_model::merge_collections(metadata.book.collections.clone()) {
+            collections.push([id.into(), collection.id().to_string().into(), collection.name.into(), collection.position.into()]);
+        }
     }
-    drop(preparing);
     // Combining the scalar updates avoids rewriting the book row and firing
     // the same browse invalidations several times. Unchanged rows are skipped.
     let set = BOOK_COLUMNS.split(',').map(|column| format!("{column}=incoming.{column}")).collect::<Vec<_>>().join(",");
@@ -169,6 +172,9 @@ pub(super) fn project<'a>(tx: &WriteTransaction<'_>, inputs: impl Iterator<Item 
     let previous = BOOK_COLUMNS.split(',').map(|column| format!("book.{column}")).collect::<Vec<_>>().join(",");
     write_rows(tx, &books, &format!("WITH incoming(row_id,{BOOK_COLUMNS}) AS (VALUES "), &format!(") UPDATE book SET {set} FROM incoming WHERE book.row_id=incoming.row_id AND ({previous}) IS NOT ({incoming})"))?;
     write_rows(tx, &records, "INSERT INTO book_metadata(book_row_id,metadata) VALUES ", " ON CONFLICT(book_row_id) DO UPDATE SET metadata=excluded.metadata WHERE book_metadata.metadata IS NOT excluded.metadata")?;
+    let affected = ids.values().map(|id| [Value::Integer(*id)]).collect::<Vec<_>>();
+    retain_changed_sets(tx, &affected, &mut collections, "book_collection", "book_row_id,collection_id,name,position")?;
+    write_rows(tx, &collections, "INSERT INTO book_collection(book_row_id,collection_id,name,position) VALUES ", "")?;
     write_rows(
         tx,
         &credit_counts,

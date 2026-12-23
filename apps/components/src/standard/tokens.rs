@@ -1,6 +1,7 @@
 use gpui::div;
 use gpui::{FontFeatures, FontWeight, Styled, Window};
 use std::sync::OnceLock;
+use thumbnail_contract::COVER_TARGET_HEIGHT_RATIO;
 
 use crate::theme::BrowserTheme;
 
@@ -123,9 +124,9 @@ pub fn small_caps() -> FontFeatures {
     FEATURES.get_or_init(|| FontFeatures::new(vec![("smcp".to_owned(), 1), ("c2sc".to_owned(), 1)])).clone()
 }
 
-/// Placeholder proportions and the tallest cover frame reserved by book cards.
-/// GPUI uses width over height; card JPEG generation enforces this limit.
-pub const BOOK_COVER_ASPECT_RATIO: f32 = 1.0 / 1.6;
+/// Placeholder proportions. Loaded covers use their actual proportions.
+/// GPUI uses width divided by height.
+pub const BOOK_COVER_ASPECT_RATIO: f32 = (1.0 / COVER_TARGET_HEIGHT_RATIO) as f32;
 /// Preferred cover width in logical pixels, independent of the UI font size.
 pub const BOOK_CARD_CONTENT_WIDTH: f32 = 150.0;
 pub const BOOK_CARD_WIDTH: f32 = BOOK_CARD_CONTENT_WIDTH + BOOK_CARD_PADDING * 2.0;
@@ -211,7 +212,7 @@ pub const SHELF_ROW_WIDTH_REM: f32 = 1000.0;
 /// Its width and square destination height use the same value.
 ///
 /// Measure both interface faces before adding a longer destination label.
-pub const NAV_RAIL_SIZE_REM: f32 = if cfg!(feature = "kobo") { 4.0 } else { 5.0 };
+pub const NAV_RAIL_SIZE_REM: f32 = 4.0;
 /// Rail destinations are square: their height is the rail's width. Changing
 /// the rail's width deliberately changes their height with it.
 ///
@@ -226,23 +227,26 @@ pub const NAV_RAIL_SIZE_REM: f32 = if cfg!(feature = "kobo") { 4.0 } else { 5.0 
 pub const NAV_RAIL_LABEL_SIZE: f32 = 0.75;
 pub const NAV_RAIL_ICON_SIZE_REM: f32 = 1.5;
 pub const BOTTOM_NAV_HEIGHT_REM: f32 = 4.0;
-/// The topbar is its actions plus `SPACE_MD` above and below them, stated
-/// as one rem height: its actions are rems, so a pixel bar would be outgrown by
-/// its own buttons at a large UI font. The inset rides along at 16px to the rem
-/// rather than staying fixed, because a height made of a rem part and a pixel
-/// part cannot be given to a single element.
-/// Kobo page bars fit their compact square actions without vertical padding.
+pub const TOPBAR_ACTION_SIZE_REM: f32 = 2.25;
+pub const KOBO_TOPBAR_ICON_SIZE_REM: f32 = 1.5;
+
+/// Kobo and mobile bars fit their buttons; desktop bars keep their height.
 pub fn topbar_height_rem() -> f32 {
-    if cfg!(feature = "kobo") { topbar_action_height_rem() } else { topbar_action_height_rem() + 2.0 * SPACE_MD / 16.0 }
+    if cfg!(feature = "kobo") || touch_ui() { topbar_action_height_rem() } else { TOUCH_TARGET_REM }
 }
-/// Also the size of every square icon button (`icon_button`).
+/// Compact control size outside the top bar.
 pub const COMPACT_ICON_SIZE_REM: f32 = 2.0;
 pub const COMFORTABLE_ICON_SIZE_REM: f32 = 2.5;
 /// Minimum width for controls that display configurable keyboard shortcuts.
 pub const SHORTCUT_CONTROL_WIDTH_REM: f32 = 11.0;
 
+/// Kobo reader bars use the same height as the bottom navigation.
+pub fn ruled_topbar_height_rem() -> f32 {
+    if cfg!(feature = "kobo") { BOTTOM_NAV_HEIGHT_REM } else { topbar_action_height_rem() }
+}
+
 pub fn topbar_action_height_rem() -> f32 {
-    if touch_ui() && !cfg!(feature = "kobo") { TOUCH_TARGET_REM } else { COMPACT_ICON_SIZE_REM }
+    if cfg!(feature = "kobo") || touch_ui() { TOPBAR_ACTION_SIZE_REM } else { COMPACT_ICON_SIZE_REM }
 }
 /// Compact and touch toolbars keep button targets adjacent, leaving room
 /// for the title without reducing the targets themselves.
@@ -255,17 +259,6 @@ pub const NAVIGATION_MODAL_MAX_HEIGHT_REM: f32 = 32.0;
 /// Wide enough for a library name without being wider than a modal wants to be,
 /// in rems because a library name is what it is wide for. The panel still
 /// shrinks with the window through `max_w_full`.
-
-/// Compact hierarchy items used when folders and books share the same
-/// paginator. These preserve the flat, borderless treatment of the original
-/// hierarchy chips while keeping their geometry out of feature code.
-///
-/// Visible chip height; the paginator adds the row gap separately.
-pub const COMPACT_HIERARCHY_ITEM_HEIGHT_REM: f32 = 3.0;
-pub const COMPACT_HIERARCHY_ITEM_TEXT_SIZE_REM: f32 = TEXT_LG;
-pub const COMPACT_HIERARCHY_ITEM_ROW_GAP: f32 = SPACE_SM;
-pub const COMPACT_HIERARCHY_ITEM_HORIZONTAL_PADDING: f32 = CONTENT_INSET;
-pub const COMPACT_HIERARCHY_ITEM_CONTENT_GAP: f32 = SPACE_SM;
 
 /// Container cards show one column of child entries beneath the title.
 /// Their preferred width and up to five entry rows scale with the UI font.
@@ -310,6 +303,6 @@ pub const CONTENTS_AMOUNT_WIDTH_REM: f32 = 5.125;
 
 /// Settings controls and navigation-modal rows share pointer and touch heights.
 pub fn settings_control_size_rem() -> f32 {
-    if touch_ui() { TOUCH_TARGET_REM } else { COMPACT_ICON_SIZE_REM }
+    if cfg!(feature = "kobo") { TOPBAR_ACTION_SIZE_REM } else if touch_ui() { TOUCH_TARGET_REM } else { COMPACT_ICON_SIZE_REM }
 }
 pub const SETTINGS_CONTROL_GAP: f32 = 1.0;

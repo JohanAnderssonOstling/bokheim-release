@@ -1,7 +1,6 @@
 //! Asset passes read session download requests and durable upload/cover work.
 use crate::library::LibraryResources;
 use crate::LibraryError;
-use content_address::BookId;
 use futures_util::{stream, StreamExt};
 use operation_failure::Classified;
 use operation_failure::Failure;
@@ -73,21 +72,11 @@ impl LibraryResources {
         status.finish()
     }
 
-    pub async fn run_download_pass(&self, scope: Option<&[BookId]>) -> Result<(), LibraryError> {
+    pub async fn run_download_pass(&self) -> Result<(), LibraryError> {
         if self.account.session().await.ok().flatten().is_none() {
             return Ok(());
         }
         let mut status = PassStatus::default();
-        // Discover artwork for changed books, or the whole library on refresh.
-        let mut after = None;
-        loop {
-            let scope = scope.map(<[BookId]>::to_vec);
-            let page = self.database.query(move |database| database.thumbnail_remote_presence_candidates(after.as_ref(), scope.as_deref())).await?;
-            let Some(last) = page.last() else { break };
-            after = Some(*last);
-            status.record("cover presence", self.cover_presence(&page).await.map(|_| ()))?;
-            tokio::task::yield_now().await;
-        }
         let result = self.transfer_cover_pages(&mut status, false).await;
         status.record("cover download", result)?;
         status.finish()
@@ -113,7 +102,7 @@ impl LibraryResources {
             let page = self.database.query(move |database| if upload { database.pending_cover_uploads(after.as_ref(), COVER_PAGE) } else { database.pending_thumbnail_downloads(after.as_ref(), COVER_PAGE) }).await?;
             let Some(last) = page.last() else { break };
             after = Some(*last);
-            let result = if upload { self.upload_covers(&page, status).await } else { self.download_covers(&page).await };
+            let result = if upload { self.upload_covers(&page).await } else { self.download_covers(&page).await };
             status.record(operation, result)?;
             tokio::task::yield_now().await;
         }

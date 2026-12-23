@@ -19,12 +19,13 @@ use super::{GlobalRoute, Libraries, LibraryRoute, Navigate, Route};
 /// The rail's destinations, in the order it draws them. The keyboard walks this
 /// same list, so a shortcut can never land somewhere other than the neighbour
 /// the reader can see.
-pub(crate) const RAIL_ROUTES: [Route; 9] = [
+pub(crate) const RAIL_ROUTES: [Route; 10] = [
     Route::Library(LibraryRoute::Home),
     Route::Library(LibraryRoute::Books),
     Route::Library(LibraryRoute::Folders),
     Route::Library(LibraryRoute::Subjects),
     Route::Library(LibraryRoute::Authors),
+    Route::Library(LibraryRoute::Collections),
     Route::Library(LibraryRoute::Search),
     Route::Library(LibraryRoute::Notebook),
     Route::Library(LibraryRoute::Catalog),

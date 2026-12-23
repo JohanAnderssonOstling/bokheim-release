@@ -49,8 +49,6 @@ impl LibraryOwner {
         self.background.lock().expect("library background task").take();
         #[cfg(all(feature = "watcher", not(target_arch = "wasm32")))]
         self.resources.watcher.lock().expect("library folder watcher").take();
-        #[cfg(target_arch = "wasm32")]
-        self.resources.books.lock().expect("library book resources").clear();
     }
 }
 

@@ -11,6 +11,7 @@ use percent_encoding::percent_decode_str;
 use reader_lookups::{Client as LookupClient, LookupError, WikipediaArticle, parse_language_tag};
 use std::future::Future;
 use std::io;
+use std::ops::Range;
 use std::pin::Pin;
 use std::sync::Arc;
 use url::Url;
@@ -49,7 +50,85 @@ pub(crate) fn article_link(href: &str) -> Option<(WikipediaArticle, Option<Strin
     Some((WikipediaArticle { title, extract: String::new(), url: canonical.into(), language }, fragment))
 }
 
-fn article_html(mut html: String) -> String {
+/// Widest rendition requested for opened images.
+const LARGE_IMAGE_WIDTH: u32 = 1920;
+/// Thumbnail widths Wikimedia serves; other widths are rate limited.
+/// https://www.mediawiki.org/wiki/Common_thumbnail_sizes
+const THUMBNAIL_WIDTHS: [u32; 11] = [20, 40, 60, 120, 250, 330, 500, 960, 1280, 1920, 3840];
+
+/// Points each link wrapping an image at a large rendition of that image
+/// instead of its file description page, so opening the image shows it
+/// near full resolution. Parsoid links are `<a href="./File:…"><img …>`.
+fn link_large_images(html: &str) -> String {
+    let mut output = String::with_capacity(html.len());
+    let (mut copied, mut search) = (0, 0);
+    while let Some(found) = html[search..].find("<a ") {
+        let start = search + found;
+        let Some(end) = tag_end(&html[start..]).map(|offset| start + offset) else { break };
+        search = end;
+        let Some(image) = html[end..].starts_with("<img ").then(|| tag_end(&html[end..])).flatten().map(|length| &html[end..end + length]) else { continue };
+        let (Some(href), Some(url)) = (attribute(&html[start..end], "href"), large_image_url(image)) else { continue };
+        output.push_str(&html[copied..start + href.start]);
+        output.push_str(&url);
+        copied = start + href.end;
+    }
+    output.push_str(&html[copied..]);
+    output
+}
+
+/// The length of the tag at the start of `html`; `>` in quoted values, such
+/// as `alt` text, does not end it.
+fn tag_end(html: &str) -> Option<usize> {
+    let mut quote = None;
+    html.bytes().position(|byte| match (quote, byte) {
+        (None, b'"' | b'\'') => {
+            quote = Some(byte);
+            false
+        }
+        (Some(open), _) if byte == open => {
+            quote = None;
+            false
+        }
+        (None, b'>') => true,
+        _ => false,
+    })
+    .map(|index| index + 1)
+}
+
+/// The value range of a double-quoted attribute, as Parsoid writes them.
+fn attribute(tag: &str, name: &str) -> Option<Range<usize>> {
+    let start = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+    Some(start..start + tag[start..].find('"')?)
+}
+
+/// A rendition up to `LARGE_IMAGE_WIDTH` wide, at the widest standard
+/// thumbnail width within `data-file-width`. Web-format originals within that
+/// width are used as they are, and SVG files render at full width. Without a
+/// larger rendition this is the displayed source.
+fn large_image_url(image: &str) -> Option<String> {
+    let src = &image[attribute(image, "src")?];
+    let file_width: u32 = image[attribute(image, "data-file-width")?].parse().ok()?;
+    // `//thumb.wikimedia.org/<wiki>/thumb/<hash>/<file>/<options><width>px-<rendition>?<tracking>`
+    let (base, thumb) = src.split_once('?').map_or(src, |(path, _)| path).split_once("/thumb/")?;
+    let (file, name) = thumb.rsplit_once('/')?;
+    let (options, rendition) = name.split_once("px-")?;
+    let (options, shown) = options.split_at(options.trim_end_matches(|c: char| c.is_ascii_digit()).len());
+    let shown: u32 = shown.parse().ok()?;
+    let file_name = file.rsplit('/').next()?;
+    let converted = rendition != file_name;
+    let vector = converted && file_name.rsplit_once('.').is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("svg"));
+    if !converted && file_width <= LARGE_IMAGE_WIDTH {
+        // The thumbnail host redirects original files to the Commons main page.
+        let (_, wiki) = base.split_once(".wikimedia.org")?;
+        return Some(if file_width > shown { format!("https://upload.wikimedia.org{wiki}/{file}") } else { src.to_owned() });
+    }
+    let limit = if vector { LARGE_IMAGE_WIDTH } else { file_width.min(LARGE_IMAGE_WIDTH) };
+    let width = THUMBNAIL_WIDTHS.into_iter().rev().find(|&width| width <= limit)?;
+    Some(if width > shown { format!("{base}/thumb/{file}/{options}{width}px-{rendition}") } else { src.to_owned() })
+}
+
+fn article_html(html: String) -> String {
+    let mut html = link_large_images(&html);
     // Load shared defaults before article-specific inline styles, without changing the doctype.
     let head = html.find("<head").and_then(|start| html[start..].find('>').map(|end| start + end + 1)).unwrap_or(0);
     html.insert_str(head, &format!(r#"<link rel="stylesheet" href="{ARTICLE_STYLESHEET}">"#));

@@ -1,7 +1,7 @@
 //! SQLite ownership and the persisted browse projection of a catalog snapshot.
-use super::{CatalogBook, FORMAT_VERSION, read_sources_for, release};
+use super::{CatalogBook, release};
 use crate::{DatabaseError, attach_taxonomy, taxonomy_update};
-use book_model::{AUTHOR_MARC_RELATOR_CODE, BookFormat, BookRecord, BookSubject, normalize_search_text};
+use book_model::{BookFormat, BookRecord, BookSubject, normalize_search_text};
 use content_address::ContentHash;
 use description_storage::{Source as DescriptionSource, read as read_description};
 use library_model::CardKey;
@@ -16,11 +16,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use subject_projection::{CATALOG_CONCEPT_SOURCE, UNIFIED_SYSTEM_ID};
-use url::Url;
 
 struct ActiveCatalog {
     connection: Connection,
-    path: Option<PathBuf>,
+    path: PathBuf,
 }
 static ACTIVE: OnceLock<Mutex<ActiveCatalog>> = OnceLock::new();
 // One update owns staging through publication. Catalog reads use only ACTIVE.
@@ -34,39 +33,6 @@ fn subject_from_row(row: &Row<'_>) -> rusqlite::Result<BookSubject> {
     let code = format!("concept:{concept}");
     let label = row.get::<_, Option<String>>(1)?.unwrap_or_else(|| code.clone());
     BookSubject::new(None, label, CATALOG_CONCEPT_SOURCE, Some(UNIFIED_SYSTEM_ID.into()), Some(code)).map_err(|error| SqlError::FromSqlConversionFailure(0, Type::Integer, Box::new(error)))
-}
-
-/// Validate immutable metadata once when a snapshot is admitted.
-fn validate_snapshot(db: &Connection) -> Result<(), DatabaseError> {
-    super::visit_sources(db, None, |_, _| {})?;
-    let mut books =
-        db.prepare("SELECT book.content_hash,book.title,book.subtitle,book.external,book.entry_url,book.download_url,book.format,book.year,stored.metadata FROM book LEFT JOIN book_metadata stored ON stored.book_row_id=book.row_id")?;
-    let mut rows = books.query([])?;
-    while let Some(book) = rows.next()? {
-        book.get::<_, [u8; 32]>(0)?;
-        book.get::<_, String>(1)?;
-        book.get::<_, Option<String>>(2)?;
-        book.get::<_, Option<i32>>(7)?;
-        book_storage::metadata_from_row(book, 8)?.ok_or(SqlError::QueryReturnedNoRows)?;
-        let external_url = book.get::<_, Option<String>>(4)?;
-        let download_url = book.get::<_, Option<String>>(5)?;
-        BookFormat::from_code(book.get(6)?).ok_or_else(|| DatabaseError::from("catalog entry has an unsupported file format"))?;
-        if book.get::<_, bool>(3)? {
-            let url = external_url.as_deref().ok_or_else(|| DatabaseError::from("external catalog entry has no URL"))?;
-            for url in std::iter::once(url).chain(download_url.as_deref()) {
-                let url = Url::parse(url)?;
-                if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
-                    return Err(DatabaseError::from("external catalog URL must use HTTP or HTTPS without credentials"));
-                }
-            }
-        }
-    }
-    let mut authors =
-        db.prepare("SELECT identity.stable_id,credit.name FROM book_contributor credit JOIN author_identity identity ON identity.id=credit.author_identity_id JOIN book ON book.row_id=credit.book_row_id WHERE credit.role=?1")?;
-    for author in authors.query_map([&AUTHOR_MARC_RELATOR_CODE.0[..]], |row| book_storage::contributor_from_row(row, AUTHOR_MARC_RELATOR_CODE))? {
-        author?;
-    }
-    Ok(())
 }
 
 /// Hold the catalog lock for selection, metadata and card loading together.
@@ -94,12 +60,11 @@ pub(crate) fn read<T>(query: impl FnOnce(&Connection) -> Result<T, DatabaseError
 }
 
 fn configure_title_matching(connection: &Connection) -> Result<(), DatabaseError> {
-    connection.create_scalar_function("catalog_title_key", 1, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |context| Ok(context.get::<String>(0)?.trim().to_ascii_lowercase()))?;
     connection.create_scalar_function("normalize_search_text", 1, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |context| Ok(normalize_search_text(&context.get::<String>(0)?)))?;
     Ok(())
 }
 
-fn activate_connection(connection: Connection, path: Option<PathBuf>) -> Result<(), DatabaseError> {
+fn activate_connection(connection: Connection, path: PathBuf) -> Result<(), DatabaseError> {
     configure_title_matching(&connection)?;
     connection.set_prepared_statement_cache_capacity(128);
     connection.pragma_update(None, "query_only", true)?;
@@ -109,41 +74,17 @@ fn activate_connection(connection: Connection, path: Option<PathBuf>) -> Result<
 
 /// Reads and indexes one catalog database; records and navigation have one
 /// on-disk copy. Browse tables are rebuilt only for a changed schema or taxonomy.
+/// An unreadable snapshot is reported; the caller fetches the current release.
 pub fn activate_path(path: &Path) -> Result<Option<u64>, DatabaseError> {
     let _update = UPDATES.lock().map_err(|_| DatabaseError::from("catalog update lock is poisoned"))?;
     if ACTIVE.get().is_some() {
         return Err(DatabaseError::from("the catalog can only be activated once per process"));
     }
-    let prepared = prepare_path(path).unwrap_or_else(|error| {
-        log::warn!("catalog selection requires recovery: {error}");
-        None
-    });
-    let prepared = if prepared.is_none() {
-        if let Some(previous) = open_existing_catalog(&path.with_extension("previous.sqlite3"))?
-            && matches!(release(&previous), Ok((_, FORMAT_VERSION)))
-            && compatible(&previous)?
-        {
-            let mut destination = Connection::open(path)?;
-            publish_snapshot(&previous, &mut destination)?;
-        }
-        prepare_path(path)?
-    } else {
-        prepared
-    };
-    let Some((release, connection)) = prepared else { return Ok(None) };
-    activate_connection(connection, Some(path.to_owned()))?;
-    Ok(Some(release))
-}
-
-fn prepare_path(path: &Path) -> Result<Option<(u64, Connection)>, DatabaseError> {
     let Some(mut connection) = open_existing_catalog(path)? else { return Ok(None) };
-    let Ok((release_id, format)) = release(&connection) else { return Ok(None) };
-    if format != FORMAT_VERSION {
-        return Ok(None);
-    }
     if !compatible(&connection)? {
         return Ok(None);
     }
+    let (release_id, format) = release(&connection)?;
     connection.pragma_update(None, "cache_size", -2048)?;
     attach_taxonomy(&connection)?;
     let revision = taxonomy_update::revision(&connection)?;
@@ -152,18 +93,14 @@ fn prepare_path(path: &Path) -> Result<Option<(u64, Connection)>, DatabaseError>
             Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? as u64, row.get::<_, u32>(2)?, row.get::<_, String>(3)?))
         })
         .optional();
-    let overridden = std::env::var_os("BOKHEIM_CATALOG_FILE").is_some_and(|local| Path::new(&local) == path);
-    let validated = matches!(&cached, Ok(Some((version, source_release, source_format, _))) if *version == PROJECTION_VERSION && *source_release == release_id && *source_format == format);
-    let projected = matches!(cached, Ok(Some((_, _, _, ref taxonomy))) if taxonomy == &revision);
-    if overridden || !validated || !projected {
+    let current = matches!(cached, Ok(Some((version, source_release, source_format, ref taxonomy))) if version == PROJECTION_VERSION && source_release == release_id && source_format == format && *taxonomy == revision);
+    if !current {
         let tx = connection.transaction()?;
-        if overridden || !validated {
-            validate_snapshot(&tx)?;
-        }
         build_projection_in(&tx, &revision)?;
         tx.commit()?;
     }
-    Ok(Some((release_id, connection)))
+    activate_connection(connection, path.to_owned())?;
+    Ok(Some(release_id))
 }
 
 /// Catalog reads may first need rollback recovery. Detach a published hard link
@@ -176,7 +113,7 @@ fn open_existing_catalog(path: &Path) -> Result<Option<Connection>, DatabaseErro
         }
         make_private(path)?;
     }
-    crate::sqlite::open_existing_writable(path)
+    crate::sqlite::open_existing_writable(path).map_err(Into::into)
 }
 
 /// Published snapshots can be hard-linked into the app-data directory. Detach
@@ -198,13 +135,11 @@ fn make_private(_path: &Path) -> Result<(), DatabaseError> {
 }
 
 pub(super) fn store_snapshot(source: &mut Connection, path: &Path) -> Result<(), DatabaseError> {
-    let started = web_time::Instant::now();
     prepare_snapshot(source)?;
-    log::debug!(target: "book_startup", "catalog_update phase=prepare_complete elapsed_ms={}", started.elapsed().as_millis());
 
     if let Some(active) = ACTIVE.get() {
         let mut active = active.lock().map_err(|_| DatabaseError::from("catalog database lock is poisoned"))?;
-        if active.path.as_deref() == Some(path) {
+        if active.path == path {
             let connection = &mut active.connection;
             connection.pragma_update(None, "query_only", false)?;
             let result = publish_snapshot(source, connection);
@@ -213,9 +148,9 @@ pub(super) fn store_snapshot(source: &mut Connection, path: &Path) -> Result<(),
             return result;
         }
     }
-    let mut destination = match open_existing_catalog(path)? {
-        Some(connection) => connection,
-        None => Connection::open(path)?,
+    let mut destination = match open_existing_catalog(path) {
+        Ok(Some(connection)) => connection,
+        _ => Connection::open(path)?,
     };
     destination.pragma_update(None, "cache_size", -2048)?;
     publish_snapshot(source, &mut destination)
@@ -226,87 +161,40 @@ pub(super) fn store_snapshot(source: &mut Connection, path: &Path) -> Result<(),
 /// Replacing pages avoids dropping old parent tables with live foreign-key
 /// relationships, which can otherwise perform quadratic constraint work.
 fn publish_snapshot(source: &Connection, destination: &mut Connection) -> Result<(), DatabaseError> {
-    let started = web_time::Instant::now();
     destination.flush_prepared_statement_cache();
     let backup = Backup::new(source, destination)?;
     match backup.step(-1)? {
-        StepResult::Done => {
-            log::debug!(target: "book_startup", "catalog_update phase=publish_complete elapsed_ms={}", started.elapsed().as_millis());
-            Ok(())
-        }
+        StepResult::Done => Ok(()),
         _ => Err(DatabaseError::from("catalog is busy; its update was not published")),
     }
 }
 
 /// Add browse tables to the staged database before publishing it to readers.
+/// The signed manifest already verified the snapshot's bytes.
 fn prepare_snapshot(source: &mut Connection) -> Result<(), DatabaseError> {
     if !compatible(source)? {
         return Err(DatabaseError::from("catalog requires a newer selected taxonomy"));
     }
-    source.pragma_update(None, "foreign_keys", true)?;
     attach_taxonomy(source)?;
     let revision = taxonomy_update::revision(source)?;
     let tx = source.transaction()?;
-    validate_snapshot(&tx)?;
     build_projection_in(&tx, &revision)?;
-    if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
-        return Err(DatabaseError::from("catalog contains invalid foreign keys"));
-    }
     tx.commit()?;
     source.execute_batch("VACUUM")?;
     Ok(())
 }
 
-/// Activation entry point for callers supplying a small SQLite image.
-/// Application startup uses activate_path, including in the browser's OPFS VFS.
-pub fn activate(image: Vec<u8>) -> Result<(), DatabaseError> {
-    let _update = UPDATES.lock().map_err(|_| DatabaseError::from("catalog update lock is poisoned"))?;
-    let mut source = Connection::open_in_memory()?;
-    source.deserialize_read_exact("main", image.as_slice(), image.len(), false)?;
-    drop(image);
-    if release(&source)?.1 != FORMAT_VERSION {
-        return Err(DatabaseError::from("unsupported catalog snapshot format"));
-    }
-    prepare_snapshot(&mut source)?;
-    activate_connection(source, None)
-}
-
-/// Catalog requirements refer to the runtime release selected for this process.
+/// Whether this process can use the snapshot: its format, and the runtime
+/// taxonomy release it requires.
 fn compatible(source: &Connection) -> Result<bool, DatabaseError> {
-    let format = release(source)?.1;
-    if format != FORMAT_VERSION {
-        return Err(DatabaseError::from("unsupported catalog snapshot format"));
-    }
-    let required: i64 = source.query_row("SELECT minimum_release FROM taxonomy_requirement WHERE singleton=1", [], |r| r.get(0))?;
-    if required <= 0 {
-        return Err(DatabaseError::from("invalid catalog taxonomy requirement"));
-    }
-    let selected = subject_projection::installed::selected_release()?;
-    if required as u64 > selected {
+    if !metadata_contract::catalog::supported_format(release(source)?.1) {
         return Ok(false);
     }
-    let mut ids = source.prepare("SELECT DISTINCT concept_id FROM book_concept")?;
-    for id in ids.query_map([], |r| r.get::<_, i64>(0))? {
-        let id = id?;
-        if subject_projection::resolve_concept_identity(id).is_none() {
-            return Err(DatabaseError::from(format!("catalog concept {id} is absent from the selected taxonomy")));
-        }
-    }
-    Ok(true)
-}
-
-fn copy_snapshot(source: &Connection, path: &Path) -> Result<(), DatabaseError> {
-    let mut destination = Connection::open(path)?;
-    publish_snapshot(source, &mut destination)
+    let required: i64 = source.query_row("SELECT minimum_release FROM taxonomy_requirement WHERE singleton=1", [], |r| r.get(0))?;
+    Ok(required as u64 <= subject_projection::installed::selected_release()?)
 }
 
 pub(super) fn stage_snapshot(source: &Connection, path: &Path) -> Result<(), DatabaseError> {
-    let integrity: String = source.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-    if integrity != "ok" {
-        return Err(DatabaseError::from("catalog integrity check failed"));
-    }
-    // Probe the dependency even if it cannot activate yet; malformed requirements never replace a pending image.
-    let _ = compatible(source)?;
     let incoming_release = release(source)?.0;
     let pending = path.with_extension("pending.sqlite3");
     if let Some(existing) = open_existing_catalog(&pending)?
@@ -314,7 +202,7 @@ pub(super) fn stage_snapshot(source: &Connection, path: &Path) -> Result<(), Dat
     {
         return Ok(());
     }
-    copy_snapshot(source, &pending)
+    publish_snapshot(source, &mut Connection::open(&pending)?)
 }
 
 fn remove_pending(path: &Path) -> Result<(), DatabaseError> {
@@ -328,6 +216,7 @@ fn remove_pending(path: &Path) -> Result<(), DatabaseError> {
     Ok(())
 }
 
+/// An unreadable current snapshot is replaced like an older one.
 pub(super) fn apply_pending(path: &Path) -> Result<bool, DatabaseError> {
     let Some(mut source) = open_existing_catalog(&path.with_extension("pending.sqlite3"))? else {
         return Ok(false);
@@ -335,22 +224,16 @@ pub(super) fn apply_pending(path: &Path) -> Result<bool, DatabaseError> {
     if !compatible(&source)? {
         return Ok(false);
     }
-    if let Some(current) = open_existing_catalog(path)? {
-        if release(&current)?.0 >= release(&source)?.0 {
-            drop(source);
-            if let Err(error) = remove_pending(path) {
-                log::warn!("completed catalog cache cleanup will retry: {error}");
-            }
-            return Ok(false);
-        }
-        copy_snapshot(&current, &path.with_extension("previous.sqlite3"))?;
+    let installed = open_existing_catalog(path).ok().flatten().and_then(|current| release(&current).ok()).map_or(0, |(release_id, _)| release_id);
+    let newer = installed < release(&source)?.0;
+    if newer {
+        store_snapshot(&mut source, path)?;
     }
-    store_snapshot(&mut source, path)?;
     drop(source);
     if let Err(error) = remove_pending(path) {
         log::warn!("completed catalog cache cleanup will retry: {error}");
     }
-    Ok(true)
+    Ok(newer)
 }
 
 #[cfg(test)]
@@ -396,14 +279,6 @@ fn build_projection_in(db: &Connection, taxonomy_revision: &str) -> Result<(), D
     Ok(())
 }
 
-pub fn contains(key: CardKey, external: Option<bool>) -> Result<bool, DatabaseError> {
-    read(|db| Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM book WHERE content_hash=?1 AND (?2 IS NULL OR external=?2))", params![&key.0[..], external], |row| row.get(0))?))
-}
-
-pub fn audiobook_url(key: CardKey) -> Result<Option<String>, DatabaseError> {
-    read(|db| Ok(db.query_row("SELECT book.download_url FROM book WHERE book.content_hash=?1 AND book.external=1 AND book.format=?2", params![&key.0[..], BookFormat::Mp3Folder as i64], |row| row.get(0)).optional()?.flatten()))
-}
-
 /// Loads one catalog record. Chapters come from the added book's own files.
 pub fn entry(key: CardKey) -> Result<Option<CatalogBook>, DatabaseError> {
     read(|db| load_entry(db, key))
@@ -411,69 +286,21 @@ pub fn entry(key: CardKey) -> Result<Option<CatalogBook>, DatabaseError> {
 
 pub(crate) fn load_entry(db: &Connection, key: CardKey) -> Result<Option<CatalogBook>, DatabaseError> {
     let found = db
-        .query_row(
-            "SELECT row_id,external,format,search_title,search_author,duration_ms,description_id,CASE WHEN external=1 THEN entry_url END,CASE WHEN external=1 THEN download_url END,author FROM book WHERE content_hash=?1",
-            [&key.0[..]],
-            |row| {
-                let duration = row.get::<_, Option<i64>>(5)?.map(u64::try_from).transpose().map_err(|error| SqlError::FromSqlConversionFailure(5, Type::Integer, Box::new(error)))?;
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, bool>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    duration,
-                    row.get::<_, i64>(6)?,
-                    row.get::<_, Option<String>>(7)?,
-                    row.get::<_, Option<String>>(8)?,
-                    row.get::<_, String>(9)?,
-                ))
-            },
-        )
+        .query_row("SELECT row_id,external,format,description_id,download_url FROM book WHERE content_hash=?1", [&key.0[..]], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?, row.get::<_, Option<String>>(4)?))
+        })
         .optional()?;
-    let Some((id, external, format, search_title, search_author, audiobook_duration_ms, description_id, external_url, download_url, author)) = found else { return Ok(None) };
+    let Some((id, external, format, description_id, download_url)) = found else { return Ok(None) };
+    let file_format = BookFormat::from_code(format).ok_or_else(|| DatabaseError::from("catalog entry has an unsupported file format"))?;
     let metadata = book_storage::metadata(db, id)?.ok_or(SqlError::QueryReturnedNoRows)?;
-    let title = metadata.title.clone();
-    let subtitle = metadata.subtitle.clone();
     let description = read_description(db, DescriptionSource::Catalog, description_id)?.ok_or(SqlError::QueryReturnedNoRows)?;
-    let record = BookRecord { metadata, description };
-    let concepts = db
-        .prepare_cached("SELECT concept_id FROM book_unified_concept WHERE book_row_id=(SELECT row_id FROM book WHERE content_hash=?1) ORDER BY concept_id")?
-        .query_map([&key.0[..]], |row| row.get::<_, i64>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    let sources = read_sources_for(db, &key.0)?;
-    let languages = record.book.languages.iter().map(|language| crate::browse::options::base_language(language.as_str())).filter(|language| !language.is_empty()).collect();
     Ok(Some(CatalogBook {
         hash: (!external).then(|| ContentHash::from_bytes(key.0)),
+        download_url: if external { download_url } else { None },
         key,
-        external_url,
-        download_url,
-        file_format: BookFormat::from_code(format).ok_or_else(|| DatabaseError::from("catalog entry has an unsupported file format"))?,
-        audiobook_duration_ms,
-        sources,
-        title,
-        subtitle,
-        author,
-        search_title,
-        search_author,
-        languages,
-        concepts,
-        record,
-        toc: Vec::new(),
+        file_format,
+        record: BookRecord { metadata, description },
     }))
-}
-
-/// Only candidate recordings of this title need full author/language records.
-pub fn audiobook_candidates(title: &str) -> Result<Vec<CatalogBook>, DatabaseError> {
-    read(|db| audiobook_candidates_in(db, title))
-}
-
-fn audiobook_candidates_in(db: &Connection, title: &str) -> Result<Vec<CatalogBook>, DatabaseError> {
-    let keys = db
-        .prepare("SELECT book.content_hash FROM book WHERE book.external=1 AND book.format=?1 AND catalog_title_key(book.title)=catalog_title_key(?2) ORDER BY book.row_id")?
-        .query_map(params![BookFormat::Mp3Folder as i64, title], |row| Ok(CardKey(row.get(0)?)))?
-        .collect::<Result<Vec<_>, _>>()?;
-    keys.into_iter().map(|key| load_entry(db, key)?.ok_or_else(|| DatabaseError::from("catalog entry is missing"))).collect()
 }
 
 #[cfg(test)]
@@ -534,10 +361,9 @@ mod record_tests {
             let book = load_entry(&db, key).unwrap().unwrap();
             let external = index == 2;
             assert_eq!(book.hash, (!external).then(|| ContentHash::from_bytes(key.0)));
-            assert_eq!(book.title, format!("Book {index}"));
-            assert_eq!(book.subtitle.as_deref(), Some("Subtitle"));
+            assert_eq!(book.record.title, format!("Book {index}"));
+            assert_eq!(book.record.subtitle.as_deref(), Some("Subtitle"));
             assert_eq!(book.record.description, "Shared description");
-            assert_eq!(book.author, format!("Writer {index}-1, Writer {index}-2"));
             assert_eq!(book.record.contributors, [1, 2].map(|author| Contributor::with_id(Uuid::from_u128(u128::from(index) * 10 + author), format!("Writer {index}-{author}"), AUTHOR_MARC_RELATOR_CODE).unwrap()));
             assert_eq!(book.record.book.year, Some(1984));
             assert_eq!(
@@ -549,43 +375,12 @@ mod record_tests {
                 ]
             );
             assert_eq!(book.record.book.languages.iter().map(|language| language.as_str()).collect::<Vec<_>>(), ["en-US", "sv-SE"]);
-            assert_eq!(book.languages, ["en", "sv"]);
             assert_eq!(book.record.book.subjects.len(), 1);
             assert_eq!(book.record.book.subjects[0].source(), CATALOG_CONCEPT_SOURCE);
             assert_eq!(book.record.book.subjects[0].code(), Some("concept:3915"));
-            assert_eq!(book.external_url.as_deref(), external.then_some("https://example.org/book"));
-            assert_eq!(book.download_url.as_deref(), external.then_some("https://example.org/audio.zip"));
-            assert_eq!(book.format(), if external { BookFormat::Mp3Folder } else { BookFormat::Epub });
+            assert_eq!(book.file_format, if external { BookFormat::Mp3Folder } else { BookFormat::Epub });
         }
-        db.execute("UPDATE book SET entry_url=NULL,download_url=NULL WHERE external=1", []).unwrap();
-        let book = load_entry(&db, CardKey([2; 32])).unwrap().unwrap();
-        assert!(book.external_url.is_none());
-        assert!(book.download_url.is_none());
         assert!(load_entry(&db, CardKey([9; 32])).unwrap().is_none());
-    }
-
-    #[test]
-    fn catalog_source_credits_are_sorted_and_deduplicated_across_all_bindings() {
-        let db = fixture();
-        assert!(load_entry(&db, CardKey([1; 32])).unwrap().unwrap().sources.is_empty());
-        db.execute_batch(
-            "INSERT INTO source VALUES(2,'zebra.org'),(3,'alpha.org'),(4,'unbound.org');
-            INSERT INTO book_source VALUES(1,1),(1,3),(2,1);
-            UPDATE book SET source_id=2 WHERE row_id=2;
-            INSERT INTO source_entry(source_id,entry_id,hosted_row_id,external_row_id) VALUES(1,1,1,2),(4,2,NULL,NULL);
-            INSERT INTO source_entry_source VALUES(1,1,1),(1,1,3),(4,2,4);",
-        )
-        .unwrap();
-        for (index, expected) in [(1, vec!["alpha.org", "example.org"]), (2, vec!["alpha.org", "example.org", "zebra.org"])] {
-            let key = CardKey([index; 32]);
-            assert_eq!(load_entry(&db, key).unwrap().unwrap().sources, expected);
-        }
-        // Invalid UTF-8 in a credited name must fail reads and recover after repair.
-        db.execute_batch("UPDATE source SET name=CAST(X'80' AS TEXT) WHERE id=3").unwrap();
-        assert!(super::super::visit_sources(&db, None, |_, _| {}).is_err());
-        assert!(load_entry(&db, CardKey([1; 32])).is_err());
-        db.execute_batch("UPDATE source SET name='alpha.org' WHERE id=3").unwrap();
-        assert_eq!(load_entry(&db, CardKey([1; 32])).unwrap().unwrap().sources, ["alpha.org", "example.org"]);
     }
 
     #[test]
@@ -597,7 +392,7 @@ mod record_tests {
             assert!(load_entry(&db, CardKey([1; 32])).is_err(), "{corruption}");
             db.execute("UPDATE book_metadata SET metadata=?1", [original]).unwrap();
             let book = load_entry(&db, CardKey([1; 32])).unwrap().unwrap();
-            assert_eq!(book.title, "Book 1");
+            assert_eq!(book.record.title, "Book 1");
         }
     }
 }

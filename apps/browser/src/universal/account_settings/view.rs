@@ -9,7 +9,7 @@ use crate::ui::format_storage_bytes;
 use gpui::{AnyElement, ScrollHandle, WeakEntity};
 use gpui_component::Disableable;
 use gpui_component::menu::PopupMenu;
-use library_management::account::AccountOverview;
+use library_management::account::{CloudStorage, CloudStorageState};
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 use ui_components::Button;
@@ -160,7 +160,7 @@ impl AccountSettings {
 
     #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     fn account_access_form(&self, cx: &Context<Self>, feedback: Option<AnyElement>, theme: components::BrowserTheme) -> Div {
-        div().w_full().min_w_0().column(components::SPACE_SM).child(components::section_header(text!(account::bokheim_account), text!(account::sign_in_to_sync_your_library_across_devices), theme)).children(feedback).child(
+        div().w_full().min_w_0().column(components::SPACE_SM).child(components::section_header(text!(account::account), text!(account::sign_in_to_sync_your_library_across_devices), theme)).children(feedback).child(
             components::action_row().child(components::primary_button("account-sign-in").label(text!(account::sign_in_or_create_account)).icon(IconName::Globe).disabled(self.is_busy(cx)).on_click(cx.listener(|page, _, _, cx| {
                 #[cfg(target_arch = "wasm32")]
                 page.open_web_authentication(cx);
@@ -172,12 +172,10 @@ impl AccountSettings {
 
     /// Show the account's largest library shares, group smaller libraries, and
     /// include space reserved by uploads. Sizes come from the cloud account.
-    fn storage_segments(&self, usage: StorageUsage, theme: components::BrowserTheme, overview: &AccountOverview) -> Vec<(SharedString, u64, gpui::Hsla)> {
+    fn storage_segments(&self, cloud: &CloudStorage, theme: components::BrowserTheme) -> Vec<(SharedString, u64, gpui::Hsla)> {
         let mut segments: Vec<(SharedString, u64, gpui::Hsla)> = Vec::new();
         let mut other_bytes = 0_u64;
-        for (index, (name, bytes)) in
-            overview.snapshot.server_storage_usage.as_ref().map(|usage| usage.iter()).into_iter().flatten().filter(|library| library.used_bytes > 0).map(|library| (library.library_name.clone(), library.used_bytes)).enumerate()
-        {
+        for (index, (name, bytes)) in cloud.libraries.iter().filter(|library| library.used_bytes > 0).map(|library| (library.library_name.clone(), library.used_bytes)).enumerate() {
             if index < LEGEND_LIBRARY_LIMIT {
                 segments.push((name.into(), bytes, components::usage_segment_color(index, theme)));
             } else {
@@ -187,8 +185,8 @@ impl AccountSettings {
         if other_bytes > 0 {
             segments.push((text!(account::other_libraries).into(), other_bytes, components::usage_segment_color(LEGEND_LIBRARY_LIMIT, theme)));
         }
-        if usage.reserved_bytes > 0 {
-            segments.push((text!(account::reserved_by_uploads).into(), usage.reserved_bytes, theme.warning));
+        if cloud.usage.reserved_bytes > 0 {
+            segments.push((text!(account::reserved_by_uploads).into(), cloud.usage.reserved_bytes, theme.warning));
         }
         segments
     }
@@ -225,9 +223,9 @@ impl AccountSettings {
             return components::settings_section(theme).child(components::settings_block().child(self.account_access_form(cx, feedback, theme)));
         }
         let account = if signed_in {
-            components::settings_section(theme).child(self.account_header(cx)).child(components::settings_block().child(self.storage_body(theme, window, cx)))
+            components::settings_section(theme).child(self.account_header(cx)).children(self.storage_body(theme, window, cx).map(|storage| components::settings_block().child(storage)))
         } else {
-            components::settings_section(theme).child(components::action_row().child(self.account_access_actions(cx)))
+            components::settings_fieldset(text!(account::account), theme).child(components::action_row().child(self.account_access_actions(cx)))
         };
 
         // Kobo opens an overlay; signed-in desktop accounts can open password
@@ -253,17 +251,21 @@ impl AccountSettings {
     }
 
     /// The quota as a line and a shape, and what each library holds of it.
-    fn storage_body(&self, theme: components::BrowserTheme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// Nothing when the account failed to load: its error explains why.
+    fn storage_body(&self, theme: components::BrowserTheme, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let overview = self.state.read(cx).overview();
-        let Some(usage) = overview.snapshot.storage_usage else {
-            return components::storage_block().child(text!(account::loading_cloud_storage));
+        let cloud = match overview.cloud_storage() {
+            CloudStorageState::Loading => return Some(components::storage_block().child(text!(account::loading_cloud_storage))),
+            CloudStorageState::Failed => return None,
+            CloudStorageState::Loaded(cloud) => cloud,
         };
+        let usage = cloud.usage;
         let mut storage = components::storage_block().child(components::storage_summary(format_storage_bytes(usage.used_bytes), format!(text!(account::of_used), format_storage_bytes(usage.quota_bytes)), theme));
         if let Some(pending) = overview.snapshot.pending_cloud_bytes.filter(|bytes| *bytes > 0) {
             storage = storage.child(components::supporting_text(format!(text!(account::waiting_to_upload), format_storage_bytes(pending)), theme));
         }
         if usage.quota_bytes > 0 {
-            let segments = self.storage_segments(usage, theme, &overview);
+            let segments = self.storage_segments(cloud, theme);
             let share = |bytes: u64| bytes as f32 / usage.quota_bytes as f32;
             // Five greys and the warning cannot tell libraries apart on e-ink;
             // there the breakdown's figures stand alone.
@@ -272,30 +274,25 @@ impl AccountSettings {
             }
         }
         let mut breakdown = components::storage_breakdown(std::iter::empty());
-        match &overview.snapshot.server_storage_usage {
-            None => breakdown = breakdown.child(components::supporting_text(text!(account::library_storage_details_are_unavailable), theme)),
-            Some(libraries) => {
-                let mut has_rows = false;
-                for (index, library) in libraries.iter().filter(|library| library.used_bytes > 0).enumerate() {
-                    has_rows = true;
-                    let share = if usage.quota_bytes == 0 { 0.0 } else { library.used_bytes as f64 * 100.0 / usage.quota_bytes as f64 };
-                    breakdown = breakdown.child(components::storage_breakdown_row(
-                        components::usage_segment_color(index.min(LEGEND_LIBRARY_LIMIT), theme),
-                        library.library_name.clone(),
-                        format!(text!(account::share_percent), share = share),
-                        format_storage_bytes(library.used_bytes),
-                        theme,
-                    ));
-                }
-                if !has_rows {
-                    breakdown = breakdown.child(components::supporting_text(text!(account::no_libraries_use_cloud_storage_yet), theme));
-                }
-            }
+        let mut has_rows = false;
+        for (index, library) in cloud.libraries.iter().filter(|library| library.used_bytes > 0).enumerate() {
+            has_rows = true;
+            let share = if usage.quota_bytes == 0 { 0.0 } else { library.used_bytes as f64 * 100.0 / usage.quota_bytes as f64 };
+            breakdown = breakdown.child(components::storage_breakdown_row(
+                components::usage_segment_color(index.min(LEGEND_LIBRARY_LIMIT), theme),
+                library.library_name.clone(),
+                format!(text!(account::share_percent), share = share),
+                format_storage_bytes(library.used_bytes),
+                theme,
+            ));
+        }
+        if !has_rows {
+            breakdown = breakdown.child(components::supporting_text(text!(account::no_libraries_use_cloud_storage_yet), theme));
         }
         let (list_id, scrollbar_id) = ("account-storage-libraries", "account-storage-libraries-scrollbar");
         let scroll = window.use_keyed_state(list_id, cx, |_, _| ScrollHandle::default()).read(cx).clone();
         let list = components::account_storage_list(breakdown, &scroll, list_id, scrollbar_id);
-        storage.child(list)
+        Some(storage.child(list))
     }
 
     /// The account group's header control while signed out: the two ways in.

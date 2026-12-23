@@ -17,6 +17,15 @@ pub fn uses_mobile_reader_controls(window: &Window) -> bool {
     cfg!(feature = "kobo") || crate::touch_ui() || uses_mobile_navigation(window)
 }
 
+/// The software keyboard occupies the lower part of the window.
+pub fn keyboard_visible(window: &Window) -> bool {
+    #[cfg(feature = "kobo")]
+    if window.is_text_input_active() {
+        return true;
+    }
+    window.insets().ime.bottom > window.insets().safe_area.bottom
+}
+
 /// Native mobile builds have a real OS back button/gesture (wired to the same
 /// dismiss/return actions as the on-screen one), so the mobile navigation
 /// heading skips its own back button there. Compact web and desktop windows

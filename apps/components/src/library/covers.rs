@@ -1,11 +1,10 @@
-use super::book_card::book_cover_badge_plate;
-use crate::{BOOK_COVER_BADGE_INSET, BOOK_COVER_PROGRESS_HEIGHT, BOOK_COVER_PROGRESS_SCRIM_HEIGHT, BrowserTheme, DOWNLOAD_ICON_SIZE_REM, TEXT_XS};
+use super::book_card::{book_cover_badge_plate, cover_badge_fill};
+use crate::{BOOK_COVER_BADGE_INSET, BOOK_COVER_PROGRESS_HEIGHT, BOOK_COVER_PROGRESS_SCRIM_HEIGHT, BrowserTheme, DOWNLOAD_ICON_SIZE_REM};
 use gpui::prelude::*;
 use gpui::{AnyElement, Bounds, BoxShadow, Div, ElementId, ImageSource, ObjectFit, Pixels, RenderImage, SharedString, Window, black, canvas, div, fill, img, linear_color_stop, linear_gradient, point, px, rems, size, transparent_black};
 use gpui_component::{Icon, IconName, box_shadow};
-use library_model::FINISHED_PROGRESS_THRESHOLD;
+use library_model::{FINISHED_PROGRESS_THRESHOLD, LibraryFileTypeFilter};
 use std::sync::Arc;
-use ui_text::text;
 
 /// `aspect_ratio` is the cover's own width-over-height once its art is
 /// decoded, so the box takes the real cover's proportions instead of every
@@ -32,39 +31,18 @@ pub(super) fn book_cover_shadow(theme: BrowserTheme) -> Vec<BoxShadow> {
     vec![box_shadow(px(0.0), px(1.0), px(2.0), px(0.0), shade(strength)), box_shadow(px(0.0), px(2.0), px(6.0), px(0.0), shade(strength * 0.8))]
 }
 
-/// A compact length mark that also identifies an audiobook by its headphones.
-pub fn book_cover_audiobook_length(duration_ms: Option<u64>, theme: BrowserTheme) -> Div {
-    let length = match duration_ms.filter(|duration| *duration > 0) {
-        Some(duration) => {
-            let total_minutes = (duration / 60_000).max(1);
-            match (total_minutes / 60, total_minutes % 60) {
-                (0, minutes) => format!(text!(common::minutes_m), minutes = minutes),
-                (hours, 0) => format!(text!(common::hours_h), hours = hours),
-                (hours, minutes) => format!(text!(common::hours_h_minutes_m), hours = hours, minutes = minutes),
-            }
-        }
-        None => text!(common::unknown).to_owned(),
+/// Marks a cover with its format: a book for ebooks, a document for PDFs and
+/// headphones for audiobooks.
+pub fn book_cover_format_badge(format: LibraryFileTypeFilter, theme: BrowserTheme) -> Div {
+    let icon = match format {
+        LibraryFileTypeFilter::Audiobook => Icon::new(crate::Headphones),
+        LibraryFileTypeFilter::Pdf => Icon::new(IconName::File),
+        LibraryFileTypeFilter::Book | LibraryFileTypeFilter::All => Icon::new(IconName::BookOpen),
     };
-    div()
-        .absolute()
-        .left(px(8.0))
-        .bottom(px(8.0))
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .px(px(7.0))
-        .py(px(5.0))
-        .bg(theme.page_bg)
-        .border_1()
-        .border_color(theme.rule)
-        .text_color(theme.text)
-        .text_size(rems(TEXT_XS))
-        .font_weight(gpui::FontWeight::BOLD)
-        .child(Icon::new(crate::Headphones).size(rems(TEXT_XS)))
-        .child(length)
+    book_cover_badge_plate(theme).absolute().left(px(BOOK_COVER_BADGE_INSET)).bottom(px(BOOK_COVER_BADGE_INSET)).child(icon.size(rems(DOWNLOAD_ICON_SIZE_REM)))
 }
 
-/// Cover art scaled to fit its frame without cropping or added decoration.
+/// Cover art scaled to fit its frame without cropping.
 pub fn book_cover_image(id: impl Into<SharedString>, source: impl Into<ImageSource>, opacity: f32) -> AnyElement {
     cover_with_art(div().relative().size_full(), source.into(), opacity).id(ElementId::from(id.into())).into_any_element()
 }
@@ -79,7 +57,9 @@ fn cover_with_art(frame: Div, source: ImageSource, opacity: f32) -> Div {
         ImageSource::Render(image) => Some(image.clone()),
         _ => None,
     };
-    frame.child(img(source).size_full().object_fit(ObjectFit::Contain).opacity(opacity)).children(retained.map(|image| {
+    frame.child(img(source).size_full().object_fit(ObjectFit::Contain).opacity(opacity)).when(cfg!(feature = "kobo"), |frame| {
+        frame.child(div().absolute().inset_0().border_1().border_color(black().opacity(0.25)))
+    }).children(retained.map(|image| {
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -122,7 +102,7 @@ pub fn book_cover_progress(progress: f32, theme: BrowserTheme) -> Option<AnyElem
                 .right(px(BOOK_COVER_BADGE_INSET))
                 .bottom(px(BOOK_COVER_BADGE_INSET))
                 .border_color(theme.accent)
-                .bg(theme.accent)
+                .bg(cover_badge_fill(theme.accent))
                 .text_color(theme.accent_text)
                 .child(Icon::new(IconName::Check).size(rems(DOWNLOAD_ICON_SIZE_REM)))
                 .into_any_element(),

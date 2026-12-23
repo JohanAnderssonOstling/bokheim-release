@@ -1,9 +1,9 @@
 //! Renderer events coordinate the reader's shared navigation and annotation state.
 
 use super::{Document, DocumentPosition, ReaderView};
-use crate::epub::DocumentNavigation;
+use crate::epub::{DocumentNavigation, IMAGE_LOADING_DELAY};
 use crate::pdf::state::store_zoom_mode;
-use crate::settings::SidebarTab;
+use crate::settings::{ListTab, SidebarTab};
 use fixed_page::PageEvent;
 use gpui::{Context, EventEmitter, Window};
 use library_backend::client::persistence::ReadingPositionUpdate;
@@ -39,7 +39,7 @@ impl ReaderView {
                     self.history.begin_jump(DocumentPosition::Epub(from.clone()));
                 }
             }
-            #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+            #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
             RendererEvent::ReadingReady => self.tts_source_ready(cx),
             RendererEvent::ReadingPositionChanged(position) => {
                 let cfi = self.document.epub().book.cfi.source_position_cfi(&position.source);
@@ -85,6 +85,9 @@ impl ReaderView {
                 if self.document.epub().renderer.read(cx).selection_cfi().as_deref() != Some(cfi_range.as_str()) {
                     return;
                 }
+                if !components::uses_mobile_reader_controls(window) {
+                    self.document.epub_mut().touch_selection.active = true;
+                }
                 cx.notify();
             }
             RendererEvent::AnnotationActivated { id } => {
@@ -96,8 +99,24 @@ impl ReaderView {
                 self.document.epub_mut().footnote = prepared.map(|prepared| (preview.clone(), prepared));
                 cx.notify();
             }
-            RendererEvent::ImageOpened { uri, image } => {
-                self.document.epub_mut().open_image(uri, image, window, cx);
+            RendererEvent::ImageLoading => {
+                if self.document.epub_mut().begin_image_load() {
+                    let timer = cx.background_executor().timer(IMAGE_LOADING_DELAY);
+                    cx.spawn(async move |this, cx| {
+                        timer.await;
+                        let _ = this.update(cx, |reader, cx| {
+                            if let Document::Epub(document) = &mut reader.document
+                                && document.show_image_loading(cx)
+                            {
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
+            }
+            RendererEvent::ImageOpened { image, .. } => {
+                self.document.epub_mut().open_image(image, window, cx);
                 cx.notify();
             }
             RendererEvent::SearchResults(results) if self.accepts_local_search_results() => {
@@ -107,10 +126,16 @@ impl ReaderView {
             }
             RendererEvent::OperationFailed { operation, message } => {
                 log::warn!("renderer failed to {operation}: {message}");
+                if *operation == skrift_column_paginator::RendererOperation::OpenImage {
+                    let document = self.document.epub_mut();
+                    document.image_load = Default::default();
+                    document.save_opened_image = false;
+                    cx.notify();
+                }
                 if *operation == skrift_column_paginator::RendererOperation::UpdateDocument {
                     self.document.epub_mut().cancel_page_transition();
                     cx.notify();
-                    #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+                    #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
                     self.tts_document_failed(message.as_ref(), cx);
                 }
             }
@@ -131,7 +156,7 @@ impl ReaderView {
     }
 
     pub(crate) fn position_changed(&mut self, update: Option<ReadingPositionUpdate>, cx: &mut Context<Self>) {
-        #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+        #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
         self.tts_navigation_changed(cx);
         if let Some(mut update) = update {
             if matches!(self.document, Document::Epub(_)) {
@@ -157,6 +182,11 @@ impl ReaderView {
                 cx.notify();
             }
             PdfViewEvent::TextLayersChanged => self.project_annotations(false, cx),
+            // Show the selection actions beside the passage, as EPUB does.
+            PdfViewEvent::SelectionFinished => {
+                self.context_sheet = Some(self.selection_context_actions(false, cx));
+                cx.notify();
+            }
             PdfViewEvent::EmbeddedAnnotations(annotations) => {
                 let book_id = self.locator.book_id();
                 self.annotations.session.set_embedded(annotations.iter().filter_map(|value| value.to_annotation(book_id)).collect());
@@ -182,14 +212,10 @@ impl ReaderView {
             PageEvent::SelectionAdjustmentStarted => self.dismiss_context_actions(cx),
             PageEvent::PageTapped { position } => {
                 self.dismiss_context_actions(cx);
-                self.handle_document_tap(*position, window, cx);
+                self.handle_document_tap(*position, None, window, cx);
             }
             PageEvent::WordSelected => {
-                if components::uses_mobile_reader_controls(window) {
-                    self.open_selection_context_sheet(cx);
-                } else {
-                    self.open_selection_popup(false, window, cx);
-                }
+                self.open_selection_context_sheet(cx);
             }
             PageEvent::PassageBoundsChanged { .. } => {
                 if self.context_sheet.is_some() {
@@ -200,7 +226,7 @@ impl ReaderView {
                 let preferred = self.preferred_annotation_overlay(id, None, cx).unwrap_or_else(|| id.clone());
                 self.select_annotation(preferred, window, cx);
                 if self.annotations.selected.as_deref().and_then(|id| self.annotations.session.annotation(id)).is_some_and(|annotation| annotation.book_id == self.locator.book_id()) {
-                    self.controls.select_sidebar_tab(SidebarTab::Notes, cx);
+                    self.controls.select_sidebar_tab(SidebarTab::List(ListTab::Notes), cx);
                 }
             }
         }

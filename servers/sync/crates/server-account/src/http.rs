@@ -4,18 +4,12 @@ use std::time::Duration;
 use crate::core::IssuedSession;
 use crate::core::AuthAttempt;
 use crate::postgres::PostgresAccountService;
-use account_contract::{
-    AuthResponse, DeleteAccountRequest, EmailRequest, EmailVerificationRequest, AccountIdentity, OtherSessionsRevocationResponse, PasswordCredentials, RefreshRequest, ResetPasswordRequest, SessionSummary,
-};
-use axum::async_trait;
+use account_contract::{AuthResponse, DeleteAccountRequest, EmailRequest, EmailVerificationRequest, PasswordCredentials, RefreshRequest, ResetPasswordRequest};
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, State};
-use axum::http::{
-    request::Parts,
-    HeaderMap, HeaderName, StatusCode,
-};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
+use axum::http::{HeaderMap, HeaderName, StatusCode};
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::post;
 use axum::{Json, Router};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -56,28 +50,12 @@ pub fn router(accounts: Arc<PostgresAccountService>, client_address_source: Clie
         .route("/api/auth/delete-account", post(post_delete_account).layer(DefaultBodyLimit::max(MAX_AUTH_BODY_BYTES)))
         .route("/api/auth/refresh", post(post_refresh).layer(DefaultBodyLimit::max(MAX_AUTH_BODY_BYTES)))
         .route("/api/auth/logout", post(post_logout))
-        .route("/api/auth/me", get(get_me))
-        .route("/api/auth/sessions", get(get_sessions).delete(delete_other_sessions))
-        .route("/api/auth/sessions/:session_id", axum::routing::delete(delete_session))
         .route("/api/auth/register", post(post_public_registration).layer(DefaultBodyLimit::max(MAX_AUTH_BODY_BYTES)))
         .route("/api/auth/resend-verification", post(post_resend_verification).layer(DefaultBodyLimit::max(MAX_AUTH_BODY_BYTES)))
         .route("/api/auth/verify-email", post(post_verify_email).layer(DefaultBodyLimit::max(MAX_AUTH_BODY_BYTES)))
         .route("/api/auth/request-password-reset", post(post_request_password_reset).layer(DefaultBodyLimit::max(MAX_AUTH_BODY_BYTES)))
         .route("/api/auth/reset-password", post(post_reset_password).layer(DefaultBodyLimit::max(MAX_AUTH_BODY_BYTES)))
         .with_state(state)
-}
-
-struct AccountUser(AccountIdentity);
-
-#[async_trait]
-impl FromRequestParts<AccountState> for AccountUser {
-    type Rejection = StatusCode;
-
-    async fn from_request_parts(parts: &mut Parts, state: &AccountState) -> Result<Self, Self::Rejection> {
-        let token = bearer_token(&parts.headers)?;
-        let user = state.accounts.resolve_token(token).await.map_err(auth_error)?;
-        Ok(Self(user))
-    }
 }
 
 fn bearer_token(headers: &HeaderMap) -> Result<&str, StatusCode> {
@@ -196,31 +174,6 @@ async fn post_reset_password(State(state): State<AccountState>, headers: HeaderM
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn get_me(headers: HeaderMap, AccountUser(user): AccountUser) -> Result<Response, StatusCode> {
-    server_wire_http::response(&headers, user)
-}
-
-async fn get_sessions(State(state): State<AccountState>, headers: HeaderMap) -> Result<Response, StatusCode> {
-    let sessions = state.accounts.list_sessions(bearer_token(&headers)?).await.map_err(auth_error)?;
-    server_wire_http::response(
-        &headers,
-        sessions.into_iter().map(|session| SessionSummary { session_id: session.session_id, created_at: session.created_at.timestamp(), expires_at: session.expires_at.timestamp(), current: session.current }).collect::<Vec<_>>(),
-    )
-}
-
-async fn delete_session(State(state): State<AccountState>, headers: HeaderMap, Path(session_id): Path<String>) -> Result<Response, StatusCode> {
-    if session_id.is_empty() || session_id.len() > 64 || !session_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let revocation = state.accounts.revoke_session(bearer_token(&headers)?, &session_id).await.map_err(auth_error)?;
-    server_wire_http::response(&headers, revocation)
-}
-
-async fn delete_other_sessions(State(state): State<AccountState>, headers: HeaderMap) -> Result<Response, StatusCode> {
-    let revoked = state.accounts.revoke_other_sessions(bearer_token(&headers)?).await.map_err(auth_error)?;
-    server_wire_http::response(&headers, OtherSessionsRevocationResponse { revoked })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,8 +196,6 @@ mod tests {
             let response = app.clone().oneshot(Request::builder().method(method).uri(format!("/api/auth/web/{suffix}")).body(Body::empty()).unwrap()).await.unwrap();
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "retired route {suffix}");
         }
-        let response = app.oneshot(Request::builder().uri("/api/auth/me").header(axum::http::header::COOKIE, "__Host-bokheim_access=old-token").body(Body::empty()).unwrap()).await.unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[test]

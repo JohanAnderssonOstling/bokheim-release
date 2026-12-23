@@ -1,5 +1,6 @@
-//! Extract a sole opaque image from image-only content with right-angle placement.
-//! JPEG2000, inline images, nested forms, text, paths, graphics settings and transparency use PDFium.
+//! Extract a sole opaque, upright 8-bit image from image-only content.
+//! JPEG2000, inline images, nested forms, text, paths, graphics settings,
+//! transparency, palettes, decode ranges, mirroring and page rotation use PDFium.
 //! Unknown drawing operations always fall back to rendering.
 use super::*;
 use lopdf::{Dictionary, Document, Object, Stream};
@@ -28,12 +29,10 @@ pub(super) fn extract(reader: &mut (impl Read + Seek)) -> Option<RgbImage> {
         Some(bounds) => intersect(media, rectangle(bounds)?)?,
         None => media,
     };
-    let rotation = match inherited(document, page, b"Rotate") {
-        Some(value) => value.as_i64().ok()?.rem_euclid(360),
-        None => 0,
-    };
-    if rotation % 90 != 0 {
-        return None;
+    if let Some(rotation) = inherited(document, page, b"Rotate") {
+        if rotation.as_i64().ok()?.rem_euclid(360) != 0 {
+            return None;
+        }
     }
     let resources = inherited(document, page, b"Resources")?.as_dict().ok()?;
     if page.has(b"Group") {
@@ -97,11 +96,8 @@ pub(super) fn extract(reader: &mut (impl Read + Seek)) -> Option<RgbImage> {
 
     // Decode the image to RGB.
     let dict = &stream.dict;
-    if dict.get(b"Subtype").and_then(Object::as_name).ok()? != b"Image" {
-        return None;
-    }
-    // Preblended matte colours and standalone stencils need separate handling.
-    if [b"Matte".as_slice(), b"Mask", b"SMask", b"SMaskInData"].iter().any(|key| dict.has(key)) {
+    // Preblended matte colours, standalone stencils and decode ranges need separate handling.
+    if [b"Matte".as_slice(), b"Mask", b"SMask", b"SMaskInData", b"Decode"].iter().any(|key| dict.has(key)) {
         return None;
     }
     if let Ok(value) = dict.get(b"ImageMask") {
@@ -112,151 +108,72 @@ pub(super) fn extract(reader: &mut (impl Read + Seek)) -> Option<RgbImage> {
     let width = u32::try_from(dict.get(b"Width").ok()?.as_i64().ok()?).ok()?;
     let height = u32::try_from(dict.get(b"Height").ok()?.as_i64().ok()?).ok()?;
     validate_cover_image_dimensions(width, height).ok()?;
-    // Peel ordinary PDF filters in order, retaining the final image codec and its
-    // own DecodeParms. A parameter array belongs to individual filters, not all of them.
-    let (encoded, codec, codec_parameters) = {
-        let filters = match stream.dict.get(b"Filter") {
-            Ok(value) => match resolve(document, value)? {
-                Object::Array(values) => values.iter().map(|value| resolve(document, value)?.as_name().ok()).collect::<Option<Vec<_>>>()?,
-                value => vec![value.as_name().ok()?],
-            },
-            Err(_) => Vec::new(),
-        };
-        if filters.len() > 8 {
-            return None;
-        }
-        // Leave JPEG2000 to PDFium without cloning or decoding the stream here.
-        if filters.iter().any(|filter| *filter == b"JPXDecode") {
-            return None;
-        }
-        let decode_parms = match stream.dict.get(b"DecodeParms") {
-            Ok(value) => Some(resolve(document, value)?),
-            Err(_) => None,
-        };
-        let mut bytes = stream.content.clone();
-        let mut codec = Vec::new();
-        let mut codec_parameters = Dictionary::new();
-        let limit = usize::try_from(MAX_COVER_IMAGE_PIXELS).ok()?.checked_mul(4)?.checked_add(MAX_COVER_IMAGE_DIMENSION as usize)?;
-        if bytes.len() > limit {
-            return None;
-        }
-        for (index, filter) in filters.iter().enumerate() {
-            let parameter = match decode_parms {
-                Some(Object::Array(values)) if values.len() == filters.len() => resolve(document, &values[index])?,
-                Some(Object::Array(_)) => return None,
-                Some(value) if filters.len() == 1 => value,
-                None => &Object::Null,
-                _ => return None,
-            };
-            let parameters = match parameter {
-                Object::Null => Dictionary::new(),
-                value => value.as_dict().ok()?.clone(),
-            };
-            if *filter == b"DCTDecode" {
-                if index + 1 != filters.len() || bytes.len() > MAX_COVER_IMAGE_BYTES {
-                    return None;
-                }
-                codec = filter.to_vec();
-                codec_parameters = parameters;
-                break;
-            }
-            if !matches!(*filter, b"FlateDecode" | b"LZWDecode" | b"ASCII85Decode") {
-                return None;
-            }
-            let mut dictionary = Dictionary::new();
-            dictionary.set("Filter", Object::Name(filter.to_vec()));
-            dictionary.set("DecodeParms", parameters);
-            bytes = Stream::new(dictionary, bytes).get_plain_content_with_limit(limit).ok()?;
-        }
-        (bytes, codec, codec_parameters)
+    // lopdf removes zlib, LZW and ASCII85 layers. A JPEG must be the only
+    // filter, so its bytes reach jpeg-decoder untouched. Other codecs, chains
+    // ending in a JPEG and per-filter parameter arrays are left to PDFium.
+    let filters = match dict.get(b"Filter") {
+        Ok(_) => stream.filters().ok()?,
+        Err(_) => Vec::new(),
     };
-    let bits = dict.get(b"BitsPerComponent").and_then(Object::as_i64).ok()?;
-    let space = color::resolve_space(document, resources, dict.get(b"ColorSpace").ok()?)?;
-    let channels = space.channels();
-    if !matches!(bits, 1 | 2 | 4 | 8 | 16) {
+    let jpeg = filters == [b"DCTDecode".as_slice()];
+    if !jpeg && !filters.iter().all(|filter| matches!(*filter, b"FlateDecode" | b"LZWDecode" | b"ASCII85Decode")) {
         return None;
     }
-    let mut samples = match codec.as_slice() {
-        b"DCTDecode" if bits == 8 => {
-            let limit = usize::try_from(u64::from(width) * u64::from(height)).ok()?.checked_mul(channels)?;
-            let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(encoded.as_slice()));
-            decoder.set_max_decoding_buffer_size(limit);
-            decoder.read_info().ok()?;
-            let info = decoder.info()?;
-            if (u32::from(info.width), u32::from(info.height), info.pixel_format.pixel_bytes()) != (width, height, channels) {
-                return None;
-            }
-            if let Ok(transform) = codec_parameters.get(b"ColorTransform") {
-                let transform = match (transform.as_i64().ok()?, channels) {
-                    (0, 3) => jpeg_decoder::ColorTransform::RGB,
-                    (0, 4) => jpeg_decoder::ColorTransform::CMYK,
-                    (1, 3) => jpeg_decoder::ColorTransform::YCbCr,
-                    (1, 4) => jpeg_decoder::ColorTransform::YCCK,
-                    _ => return None,
-                };
-                decoder.set_color_transform(transform);
-            }
-            let mut samples = decoder.decode().ok()?;
-            // Undo jpeg-decoder's CMYK polarity normalization before PDF /Decode.
-            if channels == 4 {
-                for sample in &mut samples {
-                    *sample = 255 - *sample;
-                }
-            }
-            samples
-        }
-        b"" => unpack(&encoded, width, height, channels, bits)?,
-        _ => return None,
-    };
-    let pixels = usize::try_from(u64::from(width) * u64::from(height)).ok()?;
-    if samples.len() != pixels.checked_mul(channels)? {
-        return None;
-    }
-    let mapping = match dict.get(b"Decode") {
-        Ok(value) => Some(numbers(resolve(document, value)?.as_array().ok()?)?),
+    // lopdf reads only a direct parameter dictionary.
+    let parameters = match dict.get(b"DecodeParms") {
+        Ok(value) => Some(value.as_dict().ok()?),
         Err(_) => None,
     };
-    let indexed = matches!(space, color::Space::Indexed(_));
-    if (indexed && bits > 8) || mapping.as_ref().is_some_and(|values| values.len() != channels * 2) {
+    if dict.get(b"BitsPerComponent").and_then(Object::as_i64).ok()? != 8 {
         return None;
     }
-    if indexed || mapping.is_some() {
-        let default_max = if indexed { ((1_u32 << bits) - 1) as f64 } else { 1. };
-        let scale = if indexed { 1. } else { 255. };
-        for pixel in samples.chunks_exact_mut(channels) {
-            for (i, sample) in pixel.iter_mut().enumerate() {
-                let (min, max) = mapping.as_deref().map_or((0., default_max), |values| (values[2 * i], values[2 * i + 1]));
-                let value = min + f64::from(*sample) / 255. * (max - min);
-                *sample = (value * scale).round().clamp(0., 255.) as u8;
+    let space = color::resolve_space(document, resources, dict.get(b"ColorSpace").ok()?)?;
+    let channels = space.channels();
+    let length = usize::try_from(u64::from(width) * u64::from(height)).ok()?.checked_mul(channels)?;
+    let samples = if jpeg {
+        if stream.content.len() > MAX_COVER_IMAGE_BYTES {
+            return None;
+        }
+        let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(stream.content.as_slice()));
+        decoder.set_max_decoding_buffer_size(length);
+        decoder.read_info().ok()?;
+        let info = decoder.info()?;
+        if (u32::from(info.width), u32::from(info.height), info.pixel_format.pixel_bytes()) != (width, height, channels) {
+            return None;
+        }
+        if let Some(transform) = parameters.and_then(|parameters| parameters.get(b"ColorTransform").ok()) {
+            let transform = match (transform.as_i64().ok()?, channels) {
+                (0, 3) => jpeg_decoder::ColorTransform::RGB,
+                (0, 4) => jpeg_decoder::ColorTransform::CMYK,
+                (1, 3) => jpeg_decoder::ColorTransform::YCbCr,
+                (1, 4) => jpeg_decoder::ColorTransform::YCCK,
+                _ => return None,
+            };
+            decoder.set_color_transform(transform);
+        }
+        let mut samples = decoder.decode().ok()?;
+        // Undo jpeg-decoder's CMYK polarity normalization.
+        if channels == 4 {
+            for sample in &mut samples {
+                *sample = 255 - *sample;
             }
         }
+        samples
+    } else {
+        stream.get_plain_content_with_limit(length).ok()?
+    };
+    if samples.len() != length {
+        return None;
     }
     let mut image = space.rgb(samples, width, height)?;
 
-    // Place the image as drawn: mirror, rotate, crop to the clip and scale.
+    // Place the image as drawn: crop to the clip and scale. Skewed, mirrored
+    // or turned placement is left to PDFium.
     let [a, b, c, d, e, f] = placed.matrix;
-    // Do not silently approximate skew as rotation.
-    if !((b == 0. && c == 0. && a != 0. && d != 0.) || (a == 0. && d == 0. && b != 0. && c != 0.)) {
+    if !(b == 0. && c == 0. && a > 0. && d > 0.) {
         return None;
     }
-    if b == 0. && c == 0. {
-        if a < 0. {
-            image::imageops::flip_horizontal_in_place(&mut image);
-        }
-        if d < 0. {
-            image::imageops::flip_vertical_in_place(&mut image);
-        }
-    } else {
-        image = image::imageops::rotate90(&image);
-        if c < 0. {
-            image::imageops::flip_horizontal_in_place(&mut image);
-        }
-        if b > 0. {
-            image::imageops::flip_vertical_in_place(&mut image);
-        }
-    }
-    let corners = [(0., 0.), (0., 1.), (1., 0.), (1., 1.)].map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
-    let bounds = [corners.iter().map(|p| p.0).reduce(f64::min)?, corners.iter().map(|p| p.1).reduce(f64::min)?, corners.iter().map(|p| p.0).reduce(f64::max)?, corners.iter().map(|p| p.1).reduce(f64::max)?];
+    let bounds = [e, f, e + a, f + d];
     if !bounds.iter().all(|v| v.is_finite()) {
         return None;
     }
@@ -282,12 +199,7 @@ pub(super) fn extract(reader: &mut (impl Read + Seek)) -> Option<RgbImage> {
     if image.dimensions() != (width, height) {
         image = image::imageops::resize(&image, width, height, image::imageops::FilterType::Lanczos3);
     }
-    Some(match rotation {
-        90 => image::imageops::rotate90(&image),
-        180 => image::imageops::rotate180(&image),
-        270 => image::imageops::rotate270(&image),
-        _ => image,
-    })
+    Some(image)
 }
 
 fn rectangle(object: &Object) -> Option<Rect> {
@@ -322,27 +234,6 @@ fn numbers(objects: &[Object]) -> Option<Vec<f64>> {
             number.is_finite().then_some(number)
         })
         .collect()
-}
-
-// Packed samples restart on each byte-aligned image row.
-fn unpack(bytes: &[u8], width: u32, height: u32, channels: usize, bits: i64) -> Option<Vec<u8>> {
-    let bits = usize::try_from(bits).ok()?;
-    if !matches!(bits, 1 | 2 | 4 | 8 | 16) {
-        return None;
-    }
-    let count = (width as usize).checked_mul(channels)?;
-    let stride = count.checked_mul(bits)?.div_ceil(8);
-    if bytes.len() != stride.checked_mul(height as usize)? {
-        return None;
-    }
-    let mut output = Vec::with_capacity(count.checked_mul(height as usize)?);
-    for row in bytes.chunks_exact(stride) {
-        for i in 0..count {
-            let value = if bits == 16 { u32::from(u16::from_be_bytes([row[i * 2], row[i * 2 + 1]])) } else { u32::from((row[i * bits / 8] >> (8 - bits - (i * bits % 8))) & ((1_u16 << bits) - 1) as u8) };
-            output.push(((value * 255 + ((1_u32 << bits) - 1) / 2) / ((1_u32 << bits) - 1)) as u8);
-        }
-    }
-    Some(output)
 }
 
 #[cfg(test)]
@@ -381,29 +272,6 @@ mod tests {
     const DRAW: &str = "q 2 0 0 3 0 0 cm /Cover Do Q";
 
     #[test]
-    fn packed_samples_restart_each_row_and_keep_sixteen_bit_endpoints() {
-        assert_eq!(unpack(&[0b00011000, 0b11100100], 3, 2, 1, 2).unwrap(), [0, 85, 170, 255, 170, 85]);
-        assert_eq!(unpack(&[0x08, 0xf0], 3, 1, 1, 4).unwrap(), [0, 136, 255]);
-        assert_eq!(unpack(&[0, 0, 0x80, 0, 255, 255], 3, 1, 1, 16).unwrap(), [0, 128, 255]);
-        assert!(unpack(&[0], 3, 2, 1, 4).is_none());
-    }
-    #[test]
-    fn palette_decode_mapping_preserves_colours_and_masks_require_rendering() {
-        let mut document = fixture(DRAW, 0);
-        let image = image_mut(&mut document);
-        image.dict.set("ColorSpace", vec![Object::Name(b"Indexed".to_vec()), Object::Name(b"DeviceRGB".to_vec()), 1.into(), Object::String(vec![255, 0, 0, 0, 0, 255], lopdf::StringFormat::Hexadecimal)]);
-        image.dict.set("BitsPerComponent", 1);
-        image.set_content(vec![0x40, 0x80, 0x40]);
-        image.dict.set("Mask", vec![0.into(), 0.into()]);
-        assert!(run(document.clone()).is_none());
-        let image = image_mut(&mut document);
-        image.dict.remove(b"Mask");
-        image.dict.set("Decode", vec![1.into(), 0.into()]);
-        let cover = run(document).unwrap();
-        assert_eq!(cover.get_pixel(0, 0).0, [0, 0, 255]);
-        assert_eq!(cover.get_pixel(1, 0).0, [255, 0, 0]);
-    }
-    #[test]
     fn explicit_masks_require_rendering() {
         let mut document = fixture(DRAW, 0);
         let mask = document.add_object(Stream::new(dictionary! {"Subtype"=>"Image","Width"=>2,"Height"=>3,"ImageMask"=>true,"BitsPerComponent"=>1}, vec![0x40; 3]));
@@ -429,41 +297,28 @@ mod tests {
         }
     }
     #[test]
-    fn calibrated_spaces_require_rendering_including_palette_bases_and_defaults() {
+    fn calibrated_spaces_require_rendering_including_defaults() {
         for name in ["CalGray", "CalRGB", "Lab"] {
             let space = Object::Array(vec![Object::Name(name.as_bytes().to_vec()), dictionary! {"WhitePoint"=>vec![0.9642.into(),1.into(),0.8249.into()]}.into()]);
             let mut document = fixture(DRAW, 0);
             image_mut(&mut document).dict.set("ColorSpace", space.clone());
             assert!(run(document).is_none(), "{name}");
-            let indexed = Object::Array(vec![Object::Name(b"Indexed".to_vec()), space.clone(), 0.into(), Object::String(vec![0; 3], lopdf::StringFormat::Hexadecimal)]);
-            assert!(color::resolve_space(&Document::new(), &Dictionary::new(), &indexed).is_none());
             let resources = dictionary! {"ColorSpace"=>dictionary! {"DefaultRGB"=>space}};
             assert!(color::resolve_space(&Document::new(), &resources, &Object::Name(b"DeviceRGB".to_vec())).is_none());
         }
     }
     #[test]
-    fn small_image_margins_and_inherited_page_rotations_preserve_pixels() {
+    fn small_image_margins_preserve_pixels_and_rotated_pages_require_rendering() {
         let original = run(fixture(DRAW, 0)).unwrap();
         assert_eq!(original.dimensions(), (2, 3));
-        for (rotation, expected) in [(90, image::imageops::rotate90(&original)), (180, image::imageops::rotate180(&original)), (270, image::imageops::rotate270(&original)), (-90, image::imageops::rotate270(&original))] {
-            assert_eq!(run(fixture(DRAW, rotation)).unwrap(), expected);
+        assert_eq!(run(fixture(DRAW, 360)).unwrap(), original);
+        for rotation in [90, 180, 270, -90] {
+            assert!(run(fixture(DRAW, rotation)).is_none(), "{rotation}");
         }
         let mut document = fixture(DRAW, 0);
         let id = *document.get_pages().get(&1).unwrap();
         document.get_object_mut(id).unwrap().as_dict_mut().unwrap().set("MediaBox", vec![(-1).into(), (-1).into(), 3.into(), 4.into()]);
         assert_eq!(run(document).unwrap(), original);
-    }
-    #[test]
-    fn image_mirroring_and_right_angle_placement_preserve_pixels() {
-        let original = run(fixture(DRAW, 0)).unwrap();
-        assert_eq!(run(fixture("q -2 0 0 3 2 0 cm /Cover Do Q", 0)).unwrap(), image::imageops::flip_horizontal(&original));
-        assert_eq!(run(fixture("q 2 0 0 -3 0 3 cm /Cover Do Q", 0)).unwrap(), image::imageops::flip_vertical(&original));
-        for (matrix, expected) in [("0 -2 3 0 0 2", image::imageops::rotate90(&original)), ("0 2 -3 0 3 0", image::imageops::rotate270(&original))] {
-            let mut document = fixture(&format!("q {matrix} cm /Cover Do Q"), 0);
-            let id = *document.get_pages().get(&1).unwrap();
-            document.get_object_mut(id).unwrap().as_dict_mut().unwrap().set("MediaBox", vec![0.into(), 0.into(), 3.into(), 2.into()]);
-            assert_eq!(run(document).unwrap(), expected);
-        }
     }
     #[test]
     fn page_crop_is_supported_but_clipping_commands_require_rendering() {
@@ -530,8 +385,10 @@ mod tests {
         assert!(run(document).is_none());
     }
     #[test]
-    fn skew_and_transparency_groups_require_rendering() {
-        assert!(run(fixture("q 2 0.5 0 3 0 0 cm /Cover Do Q", 0)).is_none());
+    fn skewed_mirrored_turned_and_transparent_images_require_rendering() {
+        for matrix in ["2 0.5 0 3 0 0", "-2 0 0 3 2 0", "2 0 0 -3 0 3", "0 -2 3 0 0 2"] {
+            assert!(run(fixture(&format!("q {matrix} cm /Cover Do Q"), 0)).is_none(), "{matrix}");
+        }
         let mut document = fixture(DRAW, 0);
         let page = *document.get_pages().get(&1).unwrap();
         document.get_object_mut(page).unwrap().as_dict_mut().unwrap().set("Group", dictionary! {"S"=>"Transparency"});
@@ -554,28 +411,6 @@ mod tests {
             image_mut(&mut document).dict.set("SMask", mask);
             assert!(run(document).is_none());
         }
-    }
-    #[test]
-    fn decode_ranges_are_applied_before_gray_rgb_and_cmyk_conversion() {
-        let mut document = fixture(DRAW, 0);
-        let image = image_mut(&mut document);
-        image.dict.set("Decode", vec![1.into(), 0.into(), 1.into(), 0.into(), 1.into(), 0.into()]);
-        assert_eq!(run(document).unwrap().get_pixel(0, 0).0, [0, 255, 255]);
-        let mut document = fixture(DRAW, 0);
-        let image = image_mut(&mut document);
-        image.dict.set("ColorSpace", Object::Name(b"DeviceCMYK".to_vec()));
-        image.dict.set("Decode", vec![1.into(), 0.into(), 1.into(), 0.into(), 1.into(), 0.into(), 1.into(), 0.into()]);
-        image.set_content([255, 0, 255, 255].repeat(6));
-        assert_eq!(run(document).unwrap().get_pixel(0, 0).0, [255, 0, 255]);
-        let mut document = fixture(DRAW, 0);
-        let image = image_mut(&mut document);
-        image.dict.set("ColorSpace", Object::Name(b"DeviceGray".to_vec()));
-        image.dict.set("BitsPerComponent", 1);
-        image.dict.set("Decode", vec![1.into(), 0.into()]);
-        image.set_content(vec![0b01000000; 3]);
-        let decoded = run(document).unwrap();
-        assert_eq!(decoded.get_pixel(0, 0).0, [255; 3]);
-        assert_eq!(decoded.get_pixel(1, 0).0, [0; 3]);
     }
     #[test]
     fn large_jpeg_is_extracted_without_a_scaled_dimension_mismatch() {
@@ -628,25 +463,5 @@ mod tests {
         stream.dict.set("Filter", filter);
         stream.set_content(include_bytes!("../tests/fixtures/six-colours.jp2").to_vec());
         assert!(run(document).is_none());
-    }
-
-    #[test]
-    fn chained_filters_keep_individual_decode_parameters() {
-        let mut document = fixture("q 800 0 0 1200 0 0 cm /Cover Do Q", 0);
-        let mut encoded = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new(&mut encoded).encode(&vec![100; 800 * 1200 * 3], 800, 1200, image::ColorType::Rgb8.into()).unwrap();
-        let mut compressed = Stream::new(Dictionary::new(), encoded);
-        compressed.compress().unwrap();
-        let stream = image_mut(&mut document);
-        stream.dict.set("Width", 800);
-        stream.dict.set("Height", 1200);
-        stream.dict.set("Filter", vec![Object::Name(b"FlateDecode".to_vec()), Object::Name(b"DCTDecode".to_vec())]);
-        stream.dict.set("DecodeParms", vec![Object::Null, dictionary! {"ColorTransform"=>1}.into()]);
-        stream.set_content(compressed.content);
-        let page_id = *document.get_pages().get(&1).unwrap();
-        document.get_object_mut(page_id).unwrap().as_dict_mut().unwrap().set("MediaBox", vec![0.into(), 0.into(), 800.into(), 1200.into()]);
-        let image = run(document).unwrap();
-        assert_eq!(image.dimensions(), (600, 900));
-        assert!(image.as_raw().iter().all(|v| (i16::from(*v) - 100).abs() <= 2));
     }
 }

@@ -6,7 +6,7 @@ use ui_text::text;
 
 use app_preferences::KeyboardShortcuts;
 use gpui::prelude::*;
-use gpui::{App, Context, FocusHandle, Focusable, IntoElement, Keystroke, Render, SharedString, Subscription, Window, div, px, rems};
+use gpui::{App, Context, FocusHandle, Focusable, IntoElement, Keystroke, Render, SharedString, Subscription, Window, div, rems};
 use gpui_component::{Disableable, kbd::Kbd};
 
 use crate::keyboard_settings::{keyboard_shortcut_overrides, save_keyboard_shortcuts};
@@ -152,22 +152,16 @@ impl Render for KeyboardShortcutEditor {
                     capture_focus.focus(window, cx);
                     cx.notify();
                 }));
-            let mut content = components::browser_settings_compact_row(setting.label, control, theme).when(row == 0, |content| content.border_t_0());
+            let mut content = components::browser_settings_compact_row(setting.label, control, theme);
             if recording {
                 content = content.children(self.warning.clone().map(|warning| components::browser_settings_group_error(warning, theme)));
             }
             group = group.child(div().w_full().relative().track_focus(&self.rows[row]).child(content));
         }
-        div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(components::SPACE_MD))
+        components::settings_fieldset_with_actions(text!(settings::keyboard_shortcuts), restore, theme)
             .key_context("ShortcutSettings")
             .track_focus(&self.focus)
             .when(self.capturing.is_none(), |content| content.children(self.warning.clone().map(|warning| components::browser_settings_group_error(warning, theme))))
             .child(group)
-            .child(div().w_full().flex().justify_end().child(restore))
     }
 }

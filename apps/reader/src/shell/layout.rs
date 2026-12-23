@@ -8,35 +8,29 @@ use gpui::{MouseButton, NavigationDirection};
 use gpui_component::menu::{ContextMenuExt, OpenContextMenu};
 use gpui_component::Theme;
 use ui_components as components;
-use ui_text::text;
 
 use super::{chrome, screenshot::Screenshot};
-use crate::settings::{ReaderSettings, SidebarTab};
+use crate::settings::{ListTab, ReaderSettings, SidebarTab};
 use crate::shell::input;
 use crate::shell::reader::{Document, ReaderView};
 use crate::{
     CloseSearch, DecreaseScale, FocusReaderSearch, IncreaseScale, NavigateBack, NavigateForward, NextLine, NextPage, OpenReaderSettings, PreviousLine, PreviousPage, ReturnToLibrary, RevealReaderChrome, ToggleFullscreen, ToggleNotes,
     ToggleSearch, ToggleSidebar, ToggleToc,
 };
-#[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
-use crate::ToggleTts;
 
 pub(crate) struct DocumentFrame {
     pub(crate) document: Stateful<Div>,
     pub(crate) chapter: String,
     pub(crate) progress_fraction: f32,
-    pub(crate) progress_detail: String,
+    /// Shown instead of the percentage by page-based documents, e.g. `10/200`.
+    pub(crate) page_label: Option<String>,
 }
 
 impl DocumentFrame {
     pub(crate) fn for_pages(document: Stateful<Div>, chapter: String, visible_pages: Option<(usize, usize)>, count: usize) -> Self {
         let percent = visible_pages.map_or(0.0, |(_, last)| page_progress(last, count));
-        let progress_detail = match visible_pages {
-            None => format!("0/{count}"),
-            Some((first, last)) if first == last => format!("{}/{count}", first + 1),
-            Some((first, last)) => format!(text!(reader::page_count), first + 1, last + 1, page_count = count),
-        };
-        Self { document, chapter, progress_fraction: percent / 100.0, progress_detail }
+        let page_label = Some(format!("{}/{count}", visible_pages.map_or(0, |(_, last)| last + 1)));
+        Self { document, chapter, progress_fraction: percent / 100.0, page_label }
     }
 }
 
@@ -67,7 +61,7 @@ impl ReaderView {
             .on_click(cx.listener(|reader, event, window, cx| {
                 if chrome::is_page_tap(event) {
                     reader.dismiss_context_actions(cx);
-                    reader.handle_document_tap(event.position(), window, cx);
+                    reader.handle_document_tap(event.position(), None, window, cx);
                 }
             }))
             .on_aux_click(cx.listener(|reader, event: &ClickEvent, window, cx| {
@@ -93,7 +87,7 @@ impl ReaderView {
         let chrome_visible = self.controls.chrome_visible;
         let active_tab = sidebar.as_ref().map(|_| self.sidebar_tab());
         self.controls.sync_system_bars(cx);
-        let DocumentFrame { document, chapter, progress_fraction, progress_detail } = document;
+        let DocumentFrame { document, chapter, progress_fraction, page_label } = document;
         let document = document.into_any_element();
         let window_title = components::reader_window_title(&self.title, &chapter);
         let cached_title = window.use_keyed_state("reader-window-title", cx, |_, _| String::new());
@@ -137,15 +131,15 @@ impl ReaderView {
         let page = page
             .on_action(cx.listener(|reader, _: &NavigateBack, window, cx| reader.navigate_history(false, window, cx)))
             .on_action(cx.listener(|reader, _: &NavigateForward, window, cx| reader.navigate_history(true, window, cx)))
-            .on_action(cx.listener(|reader, _: &PreviousPage, window, cx| reader.turn_page(false, window, cx)))
-            .on_action(cx.listener(|reader, _: &NextPage, window, cx| reader.turn_page(true, window, cx)))
+            .on_action(cx.listener(|reader, _: &PreviousPage, window, cx| if !reader.page_sheet(false, window, cx) { reader.turn_page(false, window, cx) }))
+            .on_action(cx.listener(|reader, _: &NextPage, window, cx| if !reader.page_sheet(true, window, cx) { reader.turn_page(true, window, cx) }))
             .on_action(cx.listener(|reader, _: &PreviousLine, window, cx| reader.step_line(false, window, cx)))
             .on_action(cx.listener(|reader, _: &NextLine, window, cx| reader.step_line(true, window, cx)))
             .on_action(cx.listener(|reader, _: &ToggleSidebar, window, cx| reader.toggle_sidebar_controls(window, cx)))
-            .on_action(cx.listener(|reader, _: &ToggleToc, window, cx| reader.show_contents(window, cx)))
+            .on_action(cx.listener(|reader, _: &ToggleToc, window, cx| reader.toggle_sidebar_tab(SidebarTab::List(ListTab::Contents), window, cx)))
             .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| window.toggle_fullscreen()))
             .on_action(cx.listener(|reader, _: &RevealReaderChrome, _, cx| reader.controls.set_chrome_visible(true, cx)))
-            .on_action(cx.listener(|reader, _: &ToggleNotes, window, cx| reader.toggle_sidebar_tab(SidebarTab::Notes, window, cx)))
+            .on_action(cx.listener(|reader, _: &ToggleNotes, window, cx| reader.toggle_sidebar_tab(SidebarTab::List(ListTab::Notes), window, cx)))
             .on_action(cx.listener(|reader, _: &FocusReaderSearch, window, cx| reader.focus_search(window, cx)))
             .on_action(cx.listener(|reader, _: &OpenReaderSettings, window, cx| reader.select_sidebar_tab(SidebarTab::Settings, window, cx)))
             .on_action(cx.listener(|reader, _: &ToggleSearch, window, cx| reader.focus_search(window, cx)))
@@ -158,14 +152,13 @@ impl ReaderView {
             .on_action(cx.listener(|reader, _: &IncreaseScale, _, cx| reader.adjust_scale(true, cx)))
             .on_action(cx.listener(|reader, _: &DecreaseScale, _, cx| reader.adjust_scale(false, cx)))
             .on_action(cx.listener(|reader, _: &ReturnToLibrary, window, cx| reader.return_to_library(window, cx)));
-        #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
-        let page = page.on_action(cx.listener(|reader, _: &ToggleTts, _, cx| reader.press_tts(cx)));
         if !mobile {
-            let rail = self.render_rail(progress_fraction, progress_detail, theme, window, cx);
+            let rail = chrome_visible.then(|| self.render_rail(progress_fraction, page_label.clone(), theme, window, cx).into_any_element());
+            let page = page.child(self.desktop_sidebar_pointer_input(cx));
             let sidebar = sidebar.map(|sidebar| (sidebar, chrome::fitted_sidebar_width(window, cx)));
-            return components::reader_desktop_page(page, rail.into_any_element(), document, dock, sidebar, chrome::set_sidebar_width);
+            return components::reader_desktop_page(page, rail, document, dock, sidebar, chrome::set_sidebar_width);
         }
-        let top_bar = chrome_visible.then(|| self.render_top_bar(chapter, progress_fraction, theme, cx));
+        let top_bar = chrome_visible.then(|| self.render_top_bar(chapter, progress_fraction, page_label, theme, cx));
         let bottom_bar = chrome_visible.then(|| {
             let id = match self.document {
                 Document::Epub(_) => "epub-reader-bottom-bar",

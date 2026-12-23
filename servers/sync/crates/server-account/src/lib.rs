@@ -9,6 +9,6 @@ pub mod core;
 pub mod http;
 pub mod postgres;
 
-pub use core::{AccountEmailKind, AccountEmailSender, AccountSession, AuthAttempt, AuthError, AccountIdentity, IssuedSession, QueuedAccountEmail, SessionRevocation};
+pub use core::{AccountEmailKind, AccountEmailSender, AuthAttempt, AuthError, AccountIdentity, IssuedSession, QueuedAccountEmail};
 pub use http::{auth_error, ClientAddressSource};
 pub use postgres::{AccountTokenKey, PostgresAccountService};

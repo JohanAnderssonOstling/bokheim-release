@@ -16,22 +16,19 @@ pub(super) fn book_order(sort: library_model::BrowseBookSort) -> String {
         BrowseBookSort::SizeDescending => "size_bytes IS NULL,size_bytes DESC,search_title,title,key",
         BrowseBookSort::Progress => "progress,search_title,title,key",
         BrowseBookSort::ProgressDescending => "progress DESC,search_title,title,key",
-        BrowseBookSort::Alphabetical | BrowseBookSort::DefaultOrder => "search_title,title,key",
+        BrowseBookSort::Alphabetical => "search_title,title,key",
     }
     .into()
 }
 
 pub(super) fn sort_rows(rows: &mut [BrowseRow], sort: BrowseChipSort) {
-    if sort == BrowseChipSort::DefaultOrder {
-        return;
-    }
     rows.sort_by_cached_key(|row| (book_model::normalize_search_text(&row.name), row.name.clone(), row.id));
     match sort {
         BrowseChipSort::TitleDescending => rows.reverse(),
         BrowseChipSort::BookCount => rows.sort_by_key(|row| Reverse(row.book_count)),
         BrowseChipSort::Size => rows.sort_by_key(|row| (row.size_bytes.is_none(), row.size_bytes)),
         BrowseChipSort::SizeDescending => rows.sort_by_key(|row| (row.size_bytes.is_none(), Reverse(row.size_bytes))),
-        BrowseChipSort::Alphabetical | BrowseChipSort::DefaultOrder => {}
+        BrowseChipSort::Alphabetical => {}
     }
 }
 

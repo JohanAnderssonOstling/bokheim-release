@@ -53,25 +53,53 @@ pub(super) fn parse_product(value: &Value, region: &str, source: DiscoverySource
     })
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ChapterFormat {
+    Audible,
+    Audnexus,
+}
+
 pub(super) fn parse_chapters(value: &Value) -> Result<(Vec<AudiobookChapter>, u64), String> {
     let info = value.pointer("/content_metadata/chapter_info").ok_or("Audible chapter info missing")?;
     let roots = info.get("chapters").and_then(Value::as_array).ok_or("Audible chapter tree missing")?;
+    parse_chapter_tree(roots, info.get("runtime_length_ms"), ChapterFormat::Audible)
+}
+
+/// Decode both provider formats directly into the shared chapter model.
+/// Audnexus requires child arrays; Audible ignores other child values.
+pub(super) fn parse_chapter_tree(roots: &[Value], declared: Option<&Value>, format: ChapterFormat) -> Result<(Vec<AudiobookChapter>, u64), String> {
+    let (length_field, start_field) = match format {
+        ChapterFormat::Audible => ("length_ms", "start_offset_ms"),
+        ChapterFormat::Audnexus => ("lengthMs", "startOffsetMs"),
+    };
     let mut stack = roots.iter().rev().map(|node| (node, 0)).collect::<Vec<_>>();
     let mut chapters = Vec::new();
     let mut visited = 0;
     while let Some((node, depth)) = stack.pop() {
         visited += 1;
         if visited > 10_000 || depth > 32 {
-            return Err("Audible chapter tree exceeds limits".into());
+            return Err(match format {
+                ChapterFormat::Audible => "Audible chapter tree exceeds limits",
+                ChapterFormat::Audnexus if depth > 32 => "Audnexus chapter tree exceeds depth limit",
+                ChapterFormat::Audnexus => "Audnexus chapter tree exceeds size limit",
+            }
+            .into());
         }
-        if let Some(children) = node.get("chapters").and_then(Value::as_array) {
-            stack.extend(children.iter().rev().map(|child| (child, depth + 1)));
+        if let Some(children) = node.get("chapters") {
+            let children = match format {
+                // The old Audnexus decoder checked even an empty child list at
+                // this depth. Keep that stricter input boundary.
+                ChapterFormat::Audnexus if depth == 32 => return Err("Audnexus chapter tree exceeds depth limit".into()),
+                ChapterFormat::Audnexus => Some(children.as_array().ok_or("Audnexus chapter list missing")?),
+                ChapterFormat::Audible => children.as_array(),
+            };
+            stack.extend(children.into_iter().flatten().rev().map(|child| (child, depth + 1)));
         }
-        let length = node.get("length_ms").and_then(Value::as_u64).unwrap_or(0);
+        let length = node.get(length_field).and_then(Value::as_u64).unwrap_or(0);
         if length == 0 {
             continue;
         }
-        let start = node.get("start_offset_ms").and_then(Value::as_u64).ok_or("Chapter start missing")?;
+        let start = node.get(start_field).and_then(Value::as_u64).ok_or("Chapter start missing")?;
         let end = start.checked_add(length).ok_or("Chapter duration overflow")?;
         let title = node.get("title").and_then(Value::as_str).unwrap_or("").chars().take(4096).collect();
         chapters.push(AudiobookChapter { title, start_ms: start, end_ms: end });
@@ -92,7 +120,7 @@ pub(super) fn parse_chapters(value: &Value) -> Result<(Vec<AudiobookChapter>, u6
     if leaves[0].start_ms != 0 || tree_end.abs_diff(duration) > 1 || leaves.windows(2).any(|w| w[1].start_ms.abs_diff(w[0].end_ms) > 1) {
         return Err("Incomplete Audible chapter coverage".into());
     }
-    if let Some(declared) = info.get("runtime_length_ms") {
+    if let Some(declared) = declared {
         let declared = declared.as_u64().ok_or("Invalid Audible runtime")?;
         if declared.abs_diff(duration) > 1 {
             return Err("Audible chapter timeline disagrees with declared runtime".into());

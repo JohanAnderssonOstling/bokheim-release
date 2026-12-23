@@ -4,8 +4,8 @@
 //! library lifecycle and per-library page state. Settings belongs to this shell.
 //! The sidebar draws whichever route it is handed.
 
-use operation_failure::Classified;
 use library_management::account::Client as AccountClient;
+use operation_failure::Classified;
 use std::rc::Rc;
 use ui_text::text;
 
@@ -239,6 +239,7 @@ impl BrowserShell {
             PendingNavigation::Location { location, label, .. } => {
                 let route = match location {
                     BrowseLocation::Folder(_) => LibraryRoute::Folders,
+                    BrowseLocation::Collection(_) => LibraryRoute::Collections,
                     _ => LibraryRoute::Subjects,
                 };
                 let path = if location == BrowseLocation::Folder(ROOT_DIR_ID) { Vec::new() } else { vec![(location, label)] };
@@ -351,8 +352,6 @@ impl BrowserShell {
     }
 
     fn show_destination(&mut self, route: Route, page: Option<BrowsePageSession>, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "android")]
-        let _stage = client_platform_runtime::profiling::StartupStage::new("library page activation");
         if let Some(session) = self.libraries.read(cx).selected_session() {
             session.update(cx, |session, cx| session.dismiss_context_menu(cx));
         }
@@ -443,16 +442,19 @@ impl Render for BrowserShell {
                     Some(session) => session.into_any_element(),
                     None => self.empty_libraries(window, cx),
                 },
-                Route::Global(GlobalRoute::Settings) => {
-                    components::library_section_content().relative().child(self.settings.clone()).into_any_element()
-                }
+                Route::Global(GlobalRoute::Settings) => components::library_section_content().relative().child(self.settings.clone()).into_any_element(),
             }
         };
         let compact_navigation = components::uses_mobile_navigation(window);
         let mobile_heading = components::uses_mobile_navigation(window).then(|| route).and_then(|route| match route {
             Route::Global(super::GlobalRoute::Settings) => {
                 let theme = components::browser_theme(cx);
-                Some(components::mobile_navigation_bar(text!(common::settings), (!components::has_native_back_button()).then(|| components::back_button("mobile-navigation-back").debug_selector(|| "mobile-navigation-back".into()).on_click(|_, window, cx| window.dispatch_action(Box::new(crate::DismissSettings), cx))), theme))
+                Some(components::mobile_navigation_bar(
+                    text!(common::settings),
+                    (!components::has_native_back_button())
+                        .then(|| components::back_button("mobile-navigation-back").debug_selector(|| "mobile-navigation-back".into()).on_click(|_, window, cx| window.dispatch_action(Box::new(crate::DismissSettings), cx))),
+                    theme,
+                ))
             }
             // Browse pages, Home among them, own their current title.
             _ => None,

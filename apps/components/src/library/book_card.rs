@@ -4,7 +4,7 @@ use crate::{
     DOWNLOAD_ACTION_SIZE_REM, DOWNLOAD_ICON_SIZE_REM, RADIUS_SM, TOUCH_TARGET_REM, ensure_text_fonts, normal_button, topbar_action_height_rem,
 };
 use gpui::prelude::*;
-use gpui::{App, AvailableSpace, Div, ElementId, Pixels, SharedString, Stateful, Window, div, px, relative, rems, size, transparent_black};
+use gpui::{App, AvailableSpace, Div, ElementId, Hsla, Pixels, SharedString, Stateful, Window, div, px, relative, rems, size, transparent_black};
 use gpui_component::spinner::Spinner;
 use gpui_component::{Disableable, Icon, IconName, Sizable, Theme};
 use ui_text::text;
@@ -117,17 +117,18 @@ pub fn book_card_intrinsic_title(title: impl Into<SharedString>, subtitle: Optio
 /// buttons. Pending downloads retain the button's position and show a spinner.
 pub fn book_cover_download_badge(id: impl Into<ElementId>, pending: bool, theme: BrowserTheme) -> Button {
     let content = if pending { Spinner::new().icon(IconName::LoaderCircle).xsmall().color(theme.text).into_any_element() } else { download_glyph().text_color(theme.text).into_any_element() };
-    cover_download_button(id, text!(browse::download_to_this_device)).disabled(pending).child(content)
+    cover_download_button(id, text!(browse::download_to_this_device), theme).disabled(pending).child(content)
 }
 
 /// A queued download uses the same button geometry but cannot be activated.
 pub fn book_cover_queued_badge(id: impl Into<ElementId>, theme: BrowserTheme) -> Button {
-    cover_download_button(id, text!(browse::queued_for_download)).disabled(true).child(book_download_queued().size(rems(DOWNLOAD_ICON_SIZE_REM)).text_color(theme.text))
+    cover_download_button(id, text!(browse::queued_for_download), theme).disabled(true).child(book_download_queued().size(rems(DOWNLOAD_ICON_SIZE_REM)).text_color(theme.text))
 }
 
-fn cover_download_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+fn cover_download_button(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: BrowserTheme) -> Button {
     let label = label.into();
-    normal_button(id).absolute().top(px(BOOK_COVER_BADGE_INSET)).right(px(BOOK_COVER_BADGE_INSET)).size(rems(topbar_action_height_rem())).p_0().aria_label(label.clone()).tooltip(label)
+    let button = normal_button(id).absolute().top(px(BOOK_COVER_BADGE_INSET)).right(px(BOOK_COVER_BADGE_INSET)).size(rems(topbar_action_height_rem())).p_0().aria_label(label.clone()).tooltip(label);
+    if cfg!(feature = "kobo") { button } else { button.bg(cover_badge_fill(theme.page_bg)).border_color(transparent_black()) }
 }
 
 /// The same corner for a catalog book the library already holds: a mark,
@@ -143,7 +144,14 @@ pub fn book_cover_in_library_badge(id: impl Into<ElementId>, theme: BrowserTheme
 }
 
 pub(super) fn book_cover_badge_plate(theme: BrowserTheme) -> Div {
-    div().size(rems(DOWNLOAD_ACTION_SIZE_REM)).centered().rounded(px(RADIUS_SM)).border_1().border_color(theme.rule).bg(theme.page_bg).text_color(theme.text)
+    let plate = div().size(rems(DOWNLOAD_ACTION_SIZE_REM)).centered().rounded(px(RADIUS_SM)).bg(cover_badge_fill(theme.page_bg)).text_color(theme.text);
+    if cfg!(feature = "kobo") { plate.border_1().border_color(theme.rule) } else { plate }
+}
+
+/// Cover badges let the artwork show through without a border. E-ink keeps
+/// them opaque and outlined, since its greys would dither.
+pub(super) fn cover_badge_fill(color: Hsla) -> Hsla {
+    if cfg!(feature = "kobo") { color } else { color.opacity(0.7) }
 }
 
 /// The cloud-and-arrow glyph every download action carries, on a book's cover

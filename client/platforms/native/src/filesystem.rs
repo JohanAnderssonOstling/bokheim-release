@@ -68,7 +68,20 @@ pub fn sync_filesystem(file: &fs::File) -> io::Result<()> {
 }
 
 pub fn persist_noclobber(temporary: temporary::TempPath, destination: &Path) -> Result<(), temporary::PathPersistError> {
-    persist_with_retry(temporary, |temporary| temporary.persist_noclobber(destination))
+    match persist_with_retry(temporary, |temporary| temporary.persist_noclobber(destination)) {
+        // FAT on older Linux kernels, as on Kobo, has neither a no-replace
+        // rename nor the hard link tempfile falls back to. Reserve the name
+        // exclusively, then replace that empty placeholder.
+        Err(error) if matches!(error.error.kind(), ErrorKind::PermissionDenied | ErrorKind::InvalidInput | ErrorKind::Unsupported) => {
+            if let Err(reserved) = fs::OpenOptions::new().write(true).create_new(true).open(destination) {
+                return Err(temporary::PathPersistError { error: reserved, path: error.path });
+            }
+            persist_with_retry(error.path, |temporary| temporary.persist(destination)).inspect_err(|_| {
+                let _ = fs::remove_file(destination);
+            })
+        }
+        result => result,
+    }
 }
 
 fn persist_with_retry(mut temporary: temporary::TempPath, mut persist: impl FnMut(temporary::TempPath) -> Result<(), temporary::PathPersistError>) -> Result<(), temporary::PathPersistError> {
@@ -94,14 +107,28 @@ fn rename_noclobber_once(source: &Path, destination: &Path) -> io::Result<()> {
     {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt as _;
-        let source = CString::new(source.as_os_str().as_bytes())?;
-        let destination = CString::new(destination.as_os_str().as_bytes())?;
+        let source_c = CString::new(source.as_os_str().as_bytes())?;
+        let destination_c = CString::new(destination.as_os_str().as_bytes())?;
         // Both C strings remain alive for the syscall, which only reads them.
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        let result = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, source.as_ptr(), libc::AT_FDCWD, destination.as_ptr(), libc::RENAME_NOREPLACE) };
+        let result = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, source_c.as_ptr(), libc::AT_FDCWD, destination_c.as_ptr(), libc::RENAME_NOREPLACE) };
         #[cfg(target_os = "macos")]
-        let result = unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) };
-        if result == 0 { Ok(()) } else { Err(Error::last_os_error()) }
+        let result = unsafe { libc::renamex_np(source_c.as_ptr(), destination_c.as_ptr(), libc::RENAME_EXCL) };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = Error::last_os_error();
+        // FAT on older Linux kernels, as on Kobo, rejects the no-replace flag.
+        // Reserve the name exclusively, then rename over that placeholder.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if error.raw_os_error() == Some(libc::EINVAL) {
+            let directory = fs::symlink_metadata(source)?.is_dir();
+            if directory { fs::create_dir(destination)? } else { drop(fs::OpenOptions::new().write(true).create_new(true).open(destination)?) }
+            return fs::rename(source, destination).inspect_err(|_| {
+                let _ = if directory { fs::remove_dir(destination) } else { fs::remove_file(destination) };
+            });
+        }
+        Err(error)
     }
     #[cfg(windows)]
     {

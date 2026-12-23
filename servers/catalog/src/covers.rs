@@ -163,7 +163,7 @@ pub(crate) mod tests {
         extract_standardebooks(dir.path(), &output).unwrap();
         let receipt: Value = serde_json::from_slice(&fs::read(output.join("standardebooks-covers.json")).unwrap()).unwrap();
         assert_eq!(receipt, json!([{"hash":hash,"entry_id":identity}]));
-        let expected = thumbnail::generate_thumbnail_with_pdf_renderer("epub", Cursor::new(bytes.clone()), thumbnail::render_pdf_cover).unwrap().unwrap();
+        let expected = thumbnail::generate_thumbnail(book_model::BookFormat::Epub, Cursor::new(bytes.clone())).unwrap().unwrap();
         assert_eq!(fs::read(output.join(format!("covers/{hash}.jpg"))).unwrap(), expected);
         assert_eq!(fs::read(output.join(format!("covers/{hash}.jpg"))).unwrap(), expected);
         assert_eq!(fs::read(dir.path().join(format!("covers/{hash}.jpg"))).unwrap(), b"previous chosen cover");

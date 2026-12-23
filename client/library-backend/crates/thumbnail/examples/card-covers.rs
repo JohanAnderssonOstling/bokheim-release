@@ -1,25 +1,22 @@
-//! Generate real card JPEGs and a TSV geometry report from source covers.
+//! Generate real card JPEGs and a TSV size report from source covers.
 //! cargo run -p thumbnail --example card-covers -- OUTPUT_DIR SOURCE.jpg ...
 use std::fs;
 use std::path::PathBuf;
-use thumbnail::{card_thumbnail_geometry, decode_cover_image, encode_card_thumbnail_at_width, THUMBNAIL_WIDTH};
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut args = std::env::args_os().skip(1);
     let output = PathBuf::from(args.next().ok_or("usage: card-covers OUTPUT_DIR SOURCE.jpg ...")?);
     fs::create_dir_all(&output)?;
-    println!("key\tsource_width\tsource_height\tcard_width\tcard_height\thorizontal_crop_percent\tvertical_crop_percent\tvertical_stretch_percent");
+    println!("key\tsource_width\tsource_height\tcard_width\tcard_height");
     for source in args.map(PathBuf::from) {
         let stem = source.file_stem().and_then(|name| name.to_str()).ok_or("cover has no file stem")?;
         let key = stem.strip_suffix("-detail").unwrap_or(stem);
         let bytes = fs::read(&source)?;
-        let image = decode_cover_image(&bytes, image::guess_format(&bytes)?)?;
-        let geometry = card_thumbnail_geometry(image.width(), image.height(), THUMBNAIL_WIDTH)?;
-        fs::write(output.join(format!("{key}.jpg")), encode_card_thumbnail_at_width(&image, THUMBNAIL_WIDTH)?)?;
-        let horizontal_crop = 100.0 * (1.0 - geometry.source_width / f64::from(image.width()));
-        let vertical_crop = 100.0 * (1.0 - geometry.source_height / f64::from(image.height()));
-        let stretch = 100.0 * (f64::from(geometry.output_height) * geometry.source_width / (f64::from(geometry.output_width) * geometry.source_height) - 1.0);
-        println!("{key}\t{}\t{}\t{}\t{}\t{horizontal_crop:.6}\t{vertical_crop:.6}\t{stretch:.6}", image.width(), image.height(), geometry.output_width, geometry.output_height);
+        let (source_width, source_height) = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?.into_dimensions()?;
+        let card = thumbnail::thumbnail_from_bytes(&bytes)?;
+        let (card_width, card_height) = image::ImageReader::new(std::io::Cursor::new(&card)).with_guessed_format()?.into_dimensions()?;
+        fs::write(output.join(format!("{key}.jpg")), card)?;
+        println!("{key}\t{source_width}\t{source_height}\t{card_width}\t{card_height}");
     }
     Ok(())
 }

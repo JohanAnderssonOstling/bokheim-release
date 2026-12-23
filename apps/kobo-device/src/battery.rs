@@ -56,6 +56,28 @@ fn read_from(root: &Path) -> io::Result<BatteryStatus> {
     Err(io::Error::new(io::ErrorKind::NotFound, "Battery gauge unavailable"))
 }
 
+/// Whether a cable supplies power. Drivers that report no `online` supply fall
+/// back to the battery's charging state. `usb-storage.sh` uses the same rule.
+pub fn external_power() -> bool {
+    let root = Path::new("/sys/class/power_supply");
+    let mut reported = false;
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let battery = matches!(entry.file_name().to_str(), Some("bd71827_bat" | "mc13892_bat" | "battery")) || fs::read_to_string(path.join("type")).is_ok_and(|kind| kind.trim() == "Battery");
+        if battery {
+            continue;
+        }
+        // Any non-zero value is online; the Libra 2 reports 4.
+        if let Ok(online) = fs::read_to_string(path.join("online")) {
+            if !matches!(online.trim(), "0" | "") {
+                return true;
+            }
+            reported = true;
+        }
+    }
+    !reported && read_from(root).is_ok_and(|battery| matches!(battery.status.as_str(), "Charging" | "Full" | "Not charging"))
+}
+
 fn read_gauge(path: &Path) -> io::Result<BatteryStatus> {
     let capacity = path.join("capacity");
     let raw = fs::read_to_string(&capacity).map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", capacity.display())))?;

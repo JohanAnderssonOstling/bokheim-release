@@ -7,15 +7,11 @@ use library_backend::library::AudioStreamControl;
 #[cfg(test)]
 use std::io::ErrorKind;
 use std::io::{BufReader, SeekFrom};
-#[cfg(feature = "kobo")]
-use std::io::{Read, Write};
 use std::num::{NonZeroU16, NonZeroU32};
 #[cfg(feature = "kobo")]
-use std::process::ExitStatus;
-#[cfg(any(feature = "kobo", test))]
-use std::process::{Child, Command, Stdio};
-#[cfg(feature = "kobo")]
-use std::sync::Condvar;
+use std::process::Child;
+#[cfg(test)]
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -23,8 +19,9 @@ use std::time::Duration;
 #[cfg(any(feature = "kobo", test))]
 use std::time::Instant;
 
+use audio_playback::Output;
 #[cfg(not(feature = "kobo"))]
-use audio_playback::{Output, open_default};
+use audio_playback::open_default;
 use audio_playback::{PcmBlock, PcmSource, QueueObserver};
 #[cfg(any(feature = "kobo", test))]
 use crossbeam_channel::TryRecvError;
@@ -37,6 +34,12 @@ use crate::ReadSeek;
 
 type AudioDecoder = Decoder<BufReader<Box<dyn ReadSeek>>>;
 
+#[cfg(feature = "kobo")]
+use audio_playback::{
+    kobo::{self, OutputObserver},
+    kobo_volume,
+};
+
 const BLOCK_SAMPLES: usize = 16_384;
 // Keep several seconds of decoded audio available so short Kobo CPU or
 // storage stalls do not reach the Bluetooth output. Startup still waits only
@@ -46,8 +49,6 @@ const BUFFERED_BLOCKS: usize = 32;
 const KOBO_PREBUFFER_BLOCKS: usize = 6;
 #[cfg(feature = "kobo")]
 const KOBO_PREBUFFER_TIMEOUT: Duration = Duration::from_secs(3);
-#[cfg(feature = "kobo")]
-const KOBO_OUTPUT_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 const EOF_CONFIRMATION_READS: usize = 8;
 const NO_GENERATION: u64 = u64::MAX;
 const REALTIME_TEMPO_EPSILON: f32 = 0.0001;
@@ -162,10 +163,7 @@ impl SharedState {
 pub struct AudioEngine {
     #[cfg(feature = "kobo")]
     recovery: Mutex<Option<OutputRecovery>>,
-    #[cfg(not(feature = "kobo"))]
     output: Output,
-    #[cfg(feature = "kobo")]
-    output: KoboOutput,
     #[cfg(feature = "kobo")]
     retry_output: (Receiver<AudioChunk>, NonZeroU16, NonZeroU32),
     request_tx: Sender<DecoderRequest>,
@@ -175,6 +173,18 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
+    #[cfg(feature = "kobo")]
+    pub fn volume_percent() -> u8 {
+        kobo_volume::control().load(Ordering::Acquire)
+    }
+
+    #[cfg(feature = "kobo")]
+    pub fn set_volume_percent(percent: u8) {
+        if let Err(error) = kobo_volume::set_percent(percent) {
+            log::warn!("Could not save Kobo volume: {error}");
+        }
+    }
+
     pub fn open(reader: Box<dyn ReadSeek>, duration: Duration, stream_control: Option<AudioStreamControl>) -> Result<Self, PlaybackError> {
         let _opening = OpeningTiming::new("audio_engine_open");
         let decoder_timing = OpeningTiming::new("decoder_init");
@@ -219,7 +229,7 @@ impl AudioEngine {
         #[cfg(not(feature = "kobo"))]
         output.append(audio_source(audio_rx, state.clone(), channels, sample_rate, duration));
         #[cfg(feature = "kobo")]
-        let output = KoboOutput::spawn(audio_rx.clone(), state.clone(), channels, sample_rate, duration)?;
+        let output = open_kobo_output(audio_rx.clone(), state.clone(), channels, sample_rate, duration, || false)?;
 
         Ok(Self {
             #[cfg(feature = "kobo")]
@@ -293,7 +303,7 @@ impl AudioEngine {
         let (receiver, channels, sample_rate) = &self.retry_output;
         let (receiver, state, channels, sample_rate, duration) = (receiver.clone(), self.state.clone(), *channels, *sample_rate, self.duration);
         let updates = self.state.updates.0.clone();
-        let recovery = OutputRecovery::start(updates, move |cancelled| KoboOutput::spawn_cancellable(receiver, state, channels, sample_rate, duration, || cancelled.load(Ordering::Acquire)))?;
+        let recovery = OutputRecovery::start(updates, move |cancelled| open_kobo_output(receiver, state, channels, sample_rate, duration, || cancelled.load(Ordering::Acquire)))?;
         self.state.output_lost.store(false, Ordering::Release);
         if let Some(control) = &self.state.stream_control {
             control.set_paused(true);
@@ -303,7 +313,7 @@ impl AudioEngine {
     }
 
     #[cfg(feature = "kobo")]
-    fn restart_output(&mut self, output: KoboOutput) -> Result<(), PlaybackError> {
+    fn restart_output(&mut self, output: Output) -> Result<(), PlaybackError> {
         // The failed output dropped its partially consumed chunk. Reusing the
         // remaining queue would skip that audio while reporting an unbroken clock.
         // Invalidate old chunks and regenerate from the last confirmed position.
@@ -639,12 +649,12 @@ impl QueueObserver for AudioProgress {
 #[cfg(feature = "kobo")]
 struct OutputRecovery {
     cancelled: Arc<AtomicBool>,
-    result: Receiver<Result<KoboOutput, PlaybackError>>,
+    result: Receiver<Result<Output, PlaybackError>>,
 }
 
 #[cfg(feature = "kobo")]
 impl OutputRecovery {
-    fn start(updates: async_channel::Sender<()>, work: impl FnOnce(Arc<AtomicBool>) -> Result<KoboOutput, PlaybackError> + Send + 'static) -> Result<Self, PlaybackError> {
+    fn start(updates: async_channel::Sender<()>, work: impl FnOnce(Arc<AtomicBool>) -> Result<Output, PlaybackError> + Send + 'static) -> Result<Self, PlaybackError> {
         let cancelled = Arc::new(AtomicBool::new(false));
         let token = cancelled.clone();
         let (result, receiver) = bounded(1);
@@ -670,288 +680,49 @@ impl Drop for OutputRecovery {
 }
 
 #[cfg(feature = "kobo")]
-struct KoboOutput {
-    playing: Arc<AtomicBool>,
-    stop: Arc<AtomicBool>,
-    wake: Arc<(Mutex<()>, Condvar)>,
-    volume_bits: Arc<AtomicU64>,
-    child: Arc<Mutex<Child>>,
-    thread: Option<JoinHandle<()>>,
+fn open_kobo_output(audio_rx: Receiver<AudioChunk>, state: Arc<SharedState>, channels: NonZeroU16, sample_rate: NonZeroU32, duration: Duration, cancelled: impl Fn() -> bool) -> Result<Output, PlaybackError> {
+    let _timing = OpeningTiming::new("bluetooth_output_open");
+    let control = state.stream_control.clone();
+    let child = kobo::open_child(channels, sample_rate, None, || cancelled() || control.as_ref().is_some_and(|control| control.is_cancelled()))?;
+    kobo_output_from_child(child, audio_rx, state, channels, sample_rate, duration)
 }
 
 #[cfg(feature = "kobo")]
-impl KoboOutput {
-    fn spawn(audio_rx: Receiver<AudioChunk>, state: Arc<SharedState>, channels: NonZeroU16, sample_rate: NonZeroU32, duration: Duration) -> Result<Self, PlaybackError> {
-        let control = state.stream_control.clone();
-        Self::spawn_cancellable(audio_rx, state, channels, sample_rate, duration, || control.as_ref().is_some_and(|control| control.is_cancelled()))
-    }
-
-    fn spawn_cancellable(audio_rx: Receiver<AudioChunk>, state: Arc<SharedState>, channels: NonZeroU16, sample_rate: NonZeroU32, duration: Duration, cancelled: impl Fn() -> bool) -> Result<Self, PlaybackError> {
-        let channel_count = channels.get().to_string();
-        let sample_rate_value = sample_rate.get();
-        let sample_rate_arg = sample_rate_value.to_string();
-        let bluetooth_timing = OpeningTiming::new("bluetooth_output_lookup");
-        let device = connected_audio_device(&cancelled)?;
-        drop(bluetooth_timing);
-        if cancelled() {
-            return Err("Audio output recovery cancelled".into());
-        }
-        let pcm = format!("bluealsa:DEV={device},PROFILE=a2dp");
-        let spawn_timing = OpeningTiming::new("aplay_spawn");
-        let child = Command::new("aplay")
-            .args(["-q", "-D", &pcm, "-t", "raw", "-f", "S16_LE", "-c", &channel_count, "-r", &sample_rate_arg])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| PlaybackError::operation(error).context("Could not start Kobo Bluetooth audio (aplay)"))?;
-        drop(spawn_timing);
-        Self::from_child(child, audio_rx, state, channels, sample_rate, duration)
-    }
-
-    fn from_child(mut child: Child, audio_rx: Receiver<AudioChunk>, state: Arc<SharedState>, channels: NonZeroU16, sample_rate: NonZeroU32, duration: Duration) -> Result<Self, PlaybackError> {
-        let mut input = child.stdin.take().ok_or_else(|| "Kobo audio player has no input pipe".to_owned())?;
-        let stderr = child.stderr.take().map(|mut pipe| {
-            thread::spawn(move || {
-                let mut output = Vec::new();
-                let _ = pipe.read_to_end(&mut output);
-                output
-            })
-        });
-        let child = Arc::new(Mutex::new(child));
-        let worker_child = child.clone();
-        let playing = Arc::new(AtomicBool::new(false));
-        let stop = Arc::new(AtomicBool::new(false));
-        let wake = Arc::new((Mutex::new(()), Condvar::new()));
-        let thread_wake = wake.clone();
-        let volume_bits = Arc::new(AtomicU64::new(1.0f32.to_bits() as u64));
-        let thread_playing = playing.clone();
-        let thread_stop = stop.clone();
-        let thread_volume = volume_bits.clone();
-        let thread = thread::Builder::new()
-            .name("kobo-bluealsa-output".into())
-            .spawn(move || {
-                let mut source = audio_source(audio_rx, state.clone(), channels, sample_rate, duration);
-                let mut bytes = Vec::with_capacity(4096);
-                let mut prebuffered = false;
-                let mut first_write = true;
-                while !thread_stop.load(Ordering::Acquire) {
-                    {
-                        let (gate, changed) = &*thread_wake;
-                        let mut guard = lock_state(gate);
-                        while !thread_playing.load(Ordering::Acquire) && !thread_stop.load(Ordering::Acquire) {
-                            guard = changed.wait(guard).unwrap_or_else(std::sync::PoisonError::into_inner);
-                        }
-                    }
-                    if thread_stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    if !prebuffered {
-                        let _prebuffer_timing = OpeningTiming::new("prebuffer");
-                        // Do not start feeding ALSA until the decoder has built a
-                        // small cushion. Without this, the PCM queue emits silence
-                        // while the first compressed blocks are being decoded.
-                        let deadline = Instant::now() + KOBO_PREBUFFER_TIMEOUT;
-                        while source.queued_blocks() < KOBO_PREBUFFER_BLOCKS && !thread_stop.load(Ordering::Acquire) && Instant::now() < deadline {
-                            thread::sleep(Duration::from_millis(10));
-                        }
-                        prebuffered = true;
-                        eprintln!("AUDIOBOOK_TIMING phase=prebuffer queued_blocks={} target_blocks={KOBO_PREBUFFER_BLOCKS} timed_out={}", source.queued_blocks(), Instant::now() >= deadline);
-                    }
-                    let Some(sample) = source.next() else { break };
-                    let volume = f32::from_bits(thread_volume.load(Ordering::Acquire) as u32).clamp(0.0, 1.0);
-                    let sample = (sample * volume).clamp(-1.0, 1.0);
-                    bytes.extend_from_slice(&((sample * i16::MAX as f32) as i16).to_le_bytes());
-                    if bytes.len() >= 4096 {
-                        let first_write_timing = first_write.then(|| OpeningTiming::new("first_pcm_write"));
-                        if input.write_all(&bytes).is_err() {
-                            if !thread_stop.load(Ordering::Acquire) {
-                                state.output_lost.store(true, Ordering::Release);
-                                state.notify();
-                                if let Some(control) = &state.stream_control {
-                                    control.set_paused(true);
-                                }
-                            }
-                            thread_playing.store(false, Ordering::Release);
-                            break;
-                        }
-                        drop(first_write_timing);
-                        first_write = false;
-                        bytes.clear();
-                    }
-                    if state.playback_finished() {
-                        break;
-                    }
-                }
-                if !bytes.is_empty() {
-                    let _ = input.write_all(&bytes);
-                }
-                drop(input);
-                thread_playing.store(false, Ordering::Release);
-                let status = wait_for_output_exit(&worker_child, &thread_stop, &thread_wake, KOBO_OUTPUT_EXIT_TIMEOUT);
-                let stderr = stderr.and_then(|reader| reader.join().ok()).map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned()).unwrap_or_default();
-                if !thread_stop.load(Ordering::Acquire) && !state.playback_finished() && status.is_some_and(|status| !status.success()) {
-                    state.output_lost.store(true, Ordering::Release);
-                    state.notify();
-                    if let Some(control) = &state.stream_control {
-                        control.set_paused(true);
-                    }
-                    let detail = if stderr.is_empty() { "aplay exited without a diagnostic".to_owned() } else { stderr };
-                    log::warn!("Kobo audio output stopped: {detail}");
-                    *lock_state(&state.error) = Some(PlaybackError::new(detail));
-                    state.notify();
-                }
-            })
-            .map_err(|error| PlaybackError::operation(error).context("Could not start Kobo audio output thread"))?;
-        Ok(Self { playing, stop, wake, volume_bits, child, thread: Some(thread) })
-    }
-
-    fn play(&self) {
-        let (gate, changed) = &*self.wake;
-        let _guard = lock_state(gate);
-        self.playing.store(true, Ordering::Release);
-        changed.notify_all();
-    }
-    fn stop(&self) {
-        {
-            let (gate, changed) = &*self.wake;
-            let _guard = lock_state(gate);
-            self.stop.store(true, Ordering::Release);
-            self.playing.store(false, Ordering::Release);
-            changed.notify_all();
-        }
-        // Closing ALSA releases the Bluetooth transport while paused. It also
-        // interrupts a blocked PCM write, so shutdown never waits on the sink.
-        let mut child = lock_state(&self.child);
-        if matches!(child.try_wait(), Ok(None)) {
-            let _ = child.kill();
-        }
-    }
-    fn is_playing(&self) -> bool {
-        self.playing.load(Ordering::Acquire)
-    }
-    fn set_volume(&self, volume: f32) {
-        self.volume_bits.store(volume.clamp(0.0, 1.0).to_bits() as u64, Ordering::Release);
-    }
+fn kobo_output_from_child(child: Arc<Mutex<Child>>, audio_rx: Receiver<AudioChunk>, state: Arc<SharedState>, channels: NonZeroU16, sample_rate: NonZeroU32, duration: Duration) -> Result<Output, PlaybackError> {
+    let observer = KoboOutputObserver { receiver: audio_rx.clone(), state: state.clone() };
+    let output = kobo::from_child(child, channels, sample_rate, observer)?;
+    output.append(audio_source(audio_rx, state, channels, sample_rate, duration));
+    Ok(output)
 }
 
 #[cfg(feature = "kobo")]
-fn wait_for_output_exit(child: &Mutex<Child>, stop: &AtomicBool, wake: &(Mutex<()>, Condvar), timeout: Duration) -> Option<ExitStatus> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        {
-            let mut child = lock_state(child);
-            match child.try_wait() {
-                Ok(Some(status)) => return Some(status),
-                Err(_) => {
-                    let _ = child.kill();
-                    return child.wait().ok();
-                }
-                Ok(None) => {}
-            }
-            if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
-                let _ = child.kill();
-                return child.wait().ok();
-            }
-        }
-        // Let ALSA drain briefly. Stop interrupts this wait immediately, and
-        // a stuck helper is killed and reaped after the drain deadline.
-        let (gate, changed) = wake;
-        let guard = lock_state(gate);
-        if !stop.load(Ordering::Acquire) {
-            let _wait = changed.wait_timeout(guard, deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)));
-        }
-    }
+struct KoboOutputObserver {
+    receiver: Receiver<AudioChunk>,
+    state: Arc<SharedState>,
 }
-
 #[cfg(feature = "kobo")]
-fn connected_audio_device(cancelled: &impl Fn() -> bool) -> Result<String, PlaybackError> {
-    // One budget for the complete discovery, not one budget per paired device.
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let output = bluetooth_output(Command::new("bluetoothctl").args(["devices"]), deadline, cancelled)?;
-    for line in String::from_utf8_lossy(&output).lines() {
-        let mut fields = line.split_whitespace();
-        if fields.next() != Some("Device") {
-            continue;
+impl OutputObserver for KoboOutputObserver {
+    fn prepare(&mut self, stop: &AtomicBool) {
+        let _timing = OpeningTiming::new("prebuffer");
+        let deadline = Instant::now() + KOBO_PREBUFFER_TIMEOUT;
+        while self.receiver.len() < KOBO_PREBUFFER_BLOCKS && !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
         }
-        let Some(address) = fields.next() else { continue };
-        if !is_bluetooth_address(address) {
-            continue;
-        }
-        let info = match bluetooth_output(Command::new("bluetoothctl").args(["info", address]), deadline, cancelled) {
-            Ok(info) => info,
-            Err(error) if cancelled() || Instant::now() >= deadline => return Err(error),
-            Err(_) => continue,
-        };
-        let info = String::from_utf8_lossy(&info);
-        let connected = info.lines().any(|line| line.trim() == "Connected: yes");
-        let audio_sink = info.lines().any(|line| line.contains("Audio Sink"));
-        if connected && audio_sink {
-            return Ok(address.to_owned());
-        }
+        eprintln!("AUDIOBOOK_TIMING phase=prebuffer queued_blocks={} target_blocks={KOBO_PREBUFFER_BLOCKS} timed_out={}", self.receiver.len(), Instant::now() >= deadline);
     }
-    Err(PlaybackError::from("No connected Bluetooth audio device found"))
-}
-
-#[cfg(feature = "kobo")]
-fn bluetooth_output(command: &mut Command, deadline: Instant, cancelled: &impl Fn() -> bool) -> Result<Vec<u8>, PlaybackError> {
-    let interrupted = || {
-        if cancelled() {
-            Some("Audio output recovery cancelled")
-        } else if Instant::now() >= deadline {
-            Some("Bluetooth audio discovery timed out")
-        } else {
-            None
-        }
-    };
-    if let Some(error) = interrupted() {
-        return Err(error.into());
+    fn finished(&self) -> bool {
+        self.state.playback_finished()
     }
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|error| PlaybackError::operation(error).context("Could not query Bluetooth audio"))?;
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("Bluetooth audio query has no output pipe".into());
-    };
-    let reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        // Drain while the child runs so a large paired-device list cannot fill
-        // the pipe and deadlock discovery. Bound retained command output.
-        stdout.take(65_537).read_to_end(&mut bytes).map(|_| bytes)
-    });
-    let status = loop {
-        if let Some(error) = interrupted() {
-            break Err(PlaybackError::from(error));
+    fn output_lost(&self, error: Option<PlaybackError>) {
+        self.state.output_lost.store(true, Ordering::Release);
+        self.state.notify();
+        if let Some(control) = &self.state.stream_control {
+            control.set_paused(true);
         }
-        match child.try_wait() {
-            Ok(Some(status)) => break if status.success() { Ok(()) } else { Err(PlaybackError::from("Bluetooth audio query failed")) },
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(error) => break Err(PlaybackError::operation(error).context("Could not wait for Bluetooth audio query")),
-        }
-    };
-    if status.is_err() {
-        let _ = child.kill();
-    }
-    let _ = child.wait();
-    let bytes = reader.join().map_err(|_| "Bluetooth audio query reader stopped".to_owned())?.map_err(|error| PlaybackError::operation(error).context("Could not read Bluetooth audio query"))?;
-    status?;
-    if bytes.len() > 65_536 {
-        return Err("Bluetooth audio query output exceeded limit".into());
-    }
-    Ok(bytes)
-}
-
-#[cfg(feature = "kobo")]
-fn is_bluetooth_address(value: &str) -> bool {
-    value.len() == 17 && value.split(':').count() == 6 && value.split(':').all(|part| part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_hexdigit()))
-}
-
-#[cfg(feature = "kobo")]
-impl Drop for KoboOutput {
-    fn drop(&mut self) {
-        self.stop();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(error) = error {
+            log::warn!("Kobo audio output stopped: {error}");
+            *lock_state(&self.state.error) = Some(error);
+            self.state.notify();
         }
     }
 }
@@ -962,35 +733,9 @@ mod tests {
 
     #[cfg(all(feature = "kobo", unix))]
     #[test]
-    fn output_exit_deadline_kills_and_reaps_a_helper_stuck_after_eof() {
-        let mut child = Command::new("/bin/sh").args(["-c", "cat >/dev/null; exec sleep 30"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        drop(child.stdin.take());
-        let child = Mutex::new(child);
-        let stop = AtomicBool::new(false);
-        let wake = (Mutex::new(()), Condvar::new());
-        let started = Instant::now();
-        let status = wait_for_output_exit(&child, &stop, &wake, Duration::from_millis(50)).unwrap();
-        assert!(!status.success());
-        assert!(started.elapsed() < Duration::from_secs(2));
-        assert!(child.lock().unwrap().try_wait().unwrap().is_some());
-    }
-
-    #[cfg(all(feature = "kobo", unix))]
-    #[test]
-    fn output_stop_interrupts_the_helper_drain_wait() {
-        let child = Mutex::new(Command::new("/bin/sh").args(["-c", "exec sleep 30"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
-        let stop = AtomicBool::new(true);
-        let wake = (Mutex::new(()), Condvar::new());
-        let started = Instant::now();
-        assert!(wait_for_output_exit(&child, &stop, &wake, Duration::from_secs(30)).is_some());
-        assert!(started.elapsed() < Duration::from_secs(2));
-    }
-
-    #[cfg(all(feature = "kobo", unix))]
-    #[test]
     fn kobo_pipe_loss_pauses_silently_and_retry_reseeks_before_output() {
-        fn child(script: &str) -> Child {
-            Command::new("/bin/sh").args(["-c", script]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap()
+        fn child(script: &str) -> Arc<Mutex<Child>> {
+            Arc::new(Mutex::new(Command::new("/bin/sh").args(["-c", script]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap()))
         }
         let mut state = test_state(0, 42_000_000);
         let control = AudioStreamControl::default();
@@ -1003,13 +748,13 @@ mod tests {
         let rate = NonZeroU32::new(22050).unwrap();
         let duration = Duration::from_secs(100);
         let failed_child = child("dd bs=4096 count=1 >/dev/null 2>&1; echo 'pcm_write:2050: write error: No such device' >&2; exit 1");
-        let output = KoboOutput::from_child(failed_child, receiver.clone(), state.clone(), channels, rate, duration).unwrap();
-        output.play();
+        let output = kobo_output_from_child(failed_child, receiver.clone(), state.clone(), channels, rate, duration).unwrap();
+        output.play().unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
-        while !output.thread.as_ref().unwrap().is_finished() && Instant::now() < deadline {
+        while !output.is_closed() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
-        assert!(output.thread.as_ref().unwrap().is_finished(), "failed pipe did not stop its output thread");
+        assert!(output.is_closed(), "failed pipe did not stop its output thread");
         assert!(!output.is_playing());
         assert!(state.output_lost.load(Ordering::Acquire));
         assert!(control.is_paused());
@@ -1017,7 +762,7 @@ mod tests {
         let (request_tx, requests) = unbounded();
         let mut engine = AudioEngine { recovery: Mutex::new(None), output, retry_output: (receiver.clone(), channels, rate), request_tx, worker: None, state: state.clone(), duration };
         let confirmed = engine.last_confirmed_position();
-        let replacement = KoboOutput::from_child(child("exec cat >/dev/null"), receiver, state.clone(), channels, rate, duration).unwrap();
+        let replacement = kobo_output_from_child(child("exec cat >/dev/null"), receiver, state.clone(), channels, rate, duration).unwrap();
         assert!(!replacement.is_playing(), "a reconnected output must not start by itself");
         assert!(!engine.is_playing());
         assert!(control.is_paused());
@@ -1033,36 +778,6 @@ mod tests {
 
     #[cfg(all(feature = "kobo", unix))]
     #[test]
-    fn bluetooth_query_is_bounded_and_cancellable() {
-        let started = Instant::now();
-        let result = bluetooth_output(Command::new("/bin/sh").args(["-c", "exec sleep 30"]), started + Duration::from_millis(100), &|| false);
-        assert!(result.unwrap_err().to_string().contains("timed out"));
-        assert!(started.elapsed() < Duration::from_secs(2));
-
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let signal = cancelled.clone();
-        let cancel = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(50));
-            signal.store(true, Ordering::Release);
-        });
-        let started = Instant::now();
-        let result = bluetooth_output(Command::new("/bin/sh").args(["-c", "exec sleep 30"]), started + Duration::from_secs(8), &|| cancelled.load(Ordering::Acquire));
-        cancel.join().unwrap();
-        assert!(result.unwrap_err().to_string().contains("cancelled"));
-        assert!(started.elapsed() < Duration::from_secs(2));
-    }
-
-    #[cfg(all(feature = "kobo", unix))]
-    #[test]
-    fn bluetooth_query_drains_output_and_honors_shared_deadline_before_spawn() {
-        let result = bluetooth_output(Command::new("/bin/sh").args(["-c", "head -c 60000 /dev/zero"]), Instant::now() + Duration::from_secs(2), &|| false).unwrap();
-        assert_eq!(result.len(), 60_000);
-        let result = bluetooth_output(&mut Command::new("/this-command-must-not-be-spawned"), Instant::now(), &|| false);
-        assert!(result.unwrap_err().to_string().contains("timed out"));
-    }
-
-    #[cfg(all(feature = "kobo", unix))]
-    #[test]
     fn recovery_pause_discards_late_output_and_new_recovery_preserves_seek() {
         let state = test_state(0, 42_000_000);
         let (_samples, receiver) = bounded(BUFFERED_BLOCKS);
@@ -1071,7 +786,7 @@ mod tests {
         let duration = Duration::from_secs(100);
         let output = |receiver: Receiver<AudioChunk>, state: Arc<SharedState>| {
             let child = Command::new("/bin/sh").args(["-c", "exec cat >/dev/null"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-            KoboOutput::from_child(child, receiver, state, channels, rate, duration).unwrap()
+            kobo_output_from_child(Arc::new(Mutex::new(child)), receiver, state, channels, rate, duration).unwrap()
         };
         let (request_tx, requests) = unbounded();
         let mut engine = AudioEngine { recovery: Mutex::new(None), output: output(receiver.clone(), state.clone()), retry_output: (receiver.clone(), channels, rate), request_tx, worker: None, state: state.clone(), duration };
@@ -1112,9 +827,10 @@ mod tests {
             samples.send(AudioChunk { marker: (0, 1.0), samples: Arc::new(vec![0.0; BLOCK_SAMPLES]), silence: 0 }).unwrap();
         }
         let child = Command::new("/bin/sh").args(["-c", "exec sleep 30"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-        let output = KoboOutput::from_child(child, receiver, state.clone(), NonZeroU16::new(1).unwrap(), NonZeroU32::new(22050).unwrap(), Duration::from_secs(100)).unwrap();
-        let cleanup = output.child.clone();
-        output.play();
+        let child = Arc::new(Mutex::new(child));
+        let cleanup = child.clone();
+        let output = kobo_output_from_child(child, receiver, state.clone(), NonZeroU16::new(1).unwrap(), NonZeroU32::new(22050).unwrap(), Duration::from_secs(100)).unwrap();
+        output.play().unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         while state.position_micros() == 0 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
@@ -1149,11 +865,11 @@ mod tests {
         let duration = Duration::from_secs(100);
         let output = || {
             let child = Command::new("/bin/sh").args(["-c", "exec cat >/dev/null"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-            KoboOutput::from_child(child, receiver.clone(), state.clone(), channels, rate, duration).unwrap()
+            kobo_output_from_child(Arc::new(Mutex::new(child)), receiver.clone(), state.clone(), channels, rate, duration).unwrap()
         };
         let (request_tx, requests) = unbounded();
         let mut engine = AudioEngine { recovery: Mutex::new(None), output: output(), retry_output: (receiver.clone(), channels, rate), request_tx, worker: None, state: state.clone(), duration };
-        assert!(!engine.output.thread.as_ref().unwrap().is_finished());
+        assert!(!engine.output.is_closed());
         engine.restart_output(output()).unwrap();
         assert!(matches!(requests.recv().unwrap(), DecoderRequest::Seek { position: Duration::ZERO, generation: 1 }));
         assert!(!state.playback_finished());
@@ -1170,13 +886,12 @@ mod tests {
         let duration = Duration::from_secs(100);
         let output = || {
             let child = Command::new("/bin/sh").args(["-c", "exec sleep 30"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-            KoboOutput::from_child(child, receiver.clone(), state.clone(), channels, rate, duration).unwrap()
+            kobo_output_from_child(Arc::new(Mutex::new(child)), receiver.clone(), state.clone(), channels, rate, duration).unwrap()
         };
         let (request_tx, requests) = unbounded();
         let mut engine = AudioEngine { recovery: Mutex::new(None), output: output(), retry_output: (receiver.clone(), channels, rate), request_tx, worker: None, state: state.clone(), duration };
         let _ = engine.set_playing(false);
-        assert!(engine.output.stop.load(Ordering::Acquire));
-        assert!(!engine.output.child.lock().unwrap().wait().unwrap().success());
+        assert!(engine.output.is_closed());
         assert!(!engine.is_playing());
         assert_eq!(engine.confirmed_position(), Some(Duration::from_secs(42)));
         assert!(!state.output_lost.load(Ordering::Acquire), "an intentional pause is not an output failure");
@@ -1462,7 +1177,7 @@ mod tests {
 impl PlaybackBackend for AudioEngine {
     fn set_playing(&self, playing: bool) -> Result<(), PlaybackError> {
         #[cfg(feature = "kobo")]
-        if playing && (self.state.playback_finished() || self.output.stop.load(Ordering::Acquire) || self.output.thread.as_ref().is_some_and(|thread| thread.is_finished())) {
+        if playing && (self.state.playback_finished() || self.output.is_closed()) {
             return self.begin_output_recovery();
         }
         if playing && self.state.playback_finished() {
@@ -1473,15 +1188,12 @@ impl PlaybackBackend for AudioEngine {
         }
         if playing {
             self.state.output_lost.store(false, Ordering::Release);
-            #[cfg(not(feature = "kobo"))]
             self.output.play()?;
-            #[cfg(feature = "kobo")]
-            self.output.play();
         } else {
             #[cfg(feature = "kobo")]
             {
                 lock_state(&self.recovery).take();
-                self.output.stop();
+                self.output.close();
             }
             #[cfg(not(feature = "kobo"))]
             self.output.pause();

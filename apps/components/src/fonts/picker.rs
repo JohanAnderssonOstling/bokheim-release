@@ -212,7 +212,9 @@ impl ListDelegate for FontList {
         let family = picker.catalog.families.get(*picker.catalog.filtered.get(ix.row)?)?.clone();
         let checked = picker.selected.as_deref() == Some(family.as_str());
         let theme = crate::browser_theme(cx);
-        let sample = crate::single_line(family.clone()).font_family(family);
+        // Some script fonts cannot display the Latin letters in their own names.
+        let supports_name = cx.text_system().font_supports_any_text(&gpui::font(family.clone()), &[family.as_str()]);
+        let sample = crate::single_line(family.clone()).when(supports_name, |label| label.font_family(family));
         let row = crate::choice_row_button(("font-picker-row", ix.row), sample, checked, theme).tab_stop(false).debug_selector(move || format!("font-picker-row-{}", ix.row));
         Some(ListItem::new(("font-entry", ix.row)).selection_highlight(false).p_0().child(row))
     }

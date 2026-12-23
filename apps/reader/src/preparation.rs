@@ -86,11 +86,16 @@ enum PreparedDocument {
     Comic { reader: ComicReader, initial_page: usize },
 }
 
+/// How far before a text hit's excerpt the page opens.
+const TEXT_HIT_LEAD_IN_CHARACTERS: usize = 300;
+
 /// Shared HTML inputs for a publication chapter or a standalone document.
 pub(crate) struct PreparedText {
     pub(crate) book: Arc<BookSource>,
     pub(crate) cjk_sample: Option<&'static str>,
     pub(crate) renderer: RendererPreparation,
+    /// Publication CFI range and text of the library text hit opened at.
+    pub(crate) search_hit: Option<(String, String)>,
 }
 
 impl PreparedText {
@@ -144,8 +149,14 @@ impl ReaderPreparation {
             .chapters
             .prepare(move || {
                 let cjk_sample = configure_text(&book, &mut config, &preferences);
+                let mut search_hit = None;
                 let (nav_state, target) = match destination {
-                    Some(ReaderDestination::Text(target)) => (Some(book.text_search_cfi(&target).ok_or_else(|| ReaderOpenError::location("text search location could not be resolved"))?), None),
+                    Some(ReaderDestination::Text(target)) => {
+                        // Open a little before the excerpt, so the page edge does not cut it.
+                        let hit = book.text_hit(&target, TEXT_HIT_LEAD_IN_CHARACTERS).ok_or_else(|| ReaderOpenError::location("text search location could not be resolved"))?;
+                        search_hit = hit.passage;
+                        (Some(hit.open_at), None)
+                    }
                     Some(ReaderDestination::Annotation(anchor)) => (Some(book.annotation_cfi(&anchor).ok_or_else(|| ReaderOpenError::location("annotation location could not be resolved"))?), None),
                     Some(ReaderDestination::Target(BookLocation::Document(target))) => (None, Some(target)),
                     Some(ReaderDestination::Target(location)) => (book.resolve_cfi(&location), None),
@@ -171,7 +182,7 @@ impl ReaderPreparation {
                 let renderer = renderer.with_image_loader(book.image_loader(move |task| {
                     image_executor.spawn(task).detach();
                 }));
-                Ok::<_, ReaderOpenError>(PreparedText { book, cjk_sample, renderer })
+                Ok::<_, ReaderOpenError>(PreparedText { book, cjk_sample, renderer, search_hit })
             })
             .recv()
             .await
@@ -192,10 +203,12 @@ impl PreparedReader {
     pub fn create(
         self, locator: BookLocator, title: String, library: library_backend::LibraryClient, close_reader: CloseReader, #[cfg(feature = "kobo")] device_controls: Option<gpui::AnyView>, window: &mut Window, cx: &mut App,
     ) -> Result<Entity<ReaderView>, ReaderOpenError> {
+        let mut search_hit = None;
         let (document, initial_annotation) = match self.0 {
             PreparedDocument::Pdf { preparation, initial_page, initial_annotation } => (Document::Pdf(crate::pdf::state::create_document(preparation, initial_page, window, cx)), initial_annotation),
             PreparedDocument::Book(prepared) => {
-                let PreparedText { book, cjk_sample, renderer } = *prepared;
+                let PreparedText { book, cjk_sample, renderer, search_hit: hit } = *prepared;
+                search_hit = hit;
                 let renderer =
                     HtmlView::create_from_preparation(renderer, window, cx).map_err(|error| ReaderOpenError::preparation(error, "renderer_initialize", text!(common::the_reader_couldn_t_display_the_prepared_book_reopen_the_app_if)))?;
                 (Document::Epub(EpubDocument::new(&title, book, cjk_sample, renderer, window, cx)), None)
@@ -216,6 +229,9 @@ impl PreparedReader {
                 cx,
             )
         });
+        if let Some((cfi_range, text)) = search_hit {
+            reader.update(cx, |reader, cx| reader.show_text_hit(cfi_range, text, cx));
+        }
         if let Some(anchor) = initial_annotation {
             reader.update(cx, |reader, cx| reader.navigate_annotation_anchor(&anchor, cx)).map_err(ReaderOpenError::location)?;
         }

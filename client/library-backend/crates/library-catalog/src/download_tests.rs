@@ -86,7 +86,7 @@ async fn server_card_variants_preserve_finished_jpegs() {
     }
 
     let cache = tempfile::tempdir().unwrap();
-    configure_cover_cache(cache.path(), COVER_CACHE_MAX_BYTES).await.unwrap();
+    configure_cover_cache(cache.path()).await;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let _restore = RestoreOrigin(std::env::var_os("BOKHEIM_CATALOG_ORIGIN"));
     std::env::set_var("BOKHEIM_CATALOG_ORIGIN", format!("http://{}", listener.local_addr().unwrap()));
@@ -121,8 +121,8 @@ async fn server_card_variants_preserve_finished_jpegs() {
         }
     });
     for (key, width, expected) in &cases {
-        assert_eq!(library_catalog::external_cover(*key).await.as_deref(), Some(expected.as_slice()));
-        assert_eq!(library_catalog::external_cover(*key).await.as_deref(), Some(expected.as_slice()), "cached artwork must not be downloaded again");
+        assert_eq!(library_catalog::cover(*key).await.as_deref(), Some(expected.as_slice()));
+        assert_eq!(library_catalog::cover(*key).await.as_deref(), Some(expected.as_slice()), "cached artwork must not be downloaded again");
     }
     server.join().unwrap();
 }

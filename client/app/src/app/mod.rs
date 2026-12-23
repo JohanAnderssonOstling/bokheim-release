@@ -15,7 +15,7 @@ pub use crate::hosting::{AccountSnapshot, AppStartupState};
 pub(crate) use core::AppBackend;
 pub(crate) use data::BackendContext;
 pub use data::{AppDataLocation, LibraryEntry};
-pub use library_management::account::{AccountStatus, ServerBookStorageUsage, ServerLibraryStorageUsage};
+pub use library_management::account::{AccountStatus, ServerLibraryStorageUsage};
 
 pub fn metadata_server_url() -> Url {
     Url::parse(METADATA_SERVER_ORIGIN).expect("Bokheim metadata origin is a valid URL")

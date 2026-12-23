@@ -7,7 +7,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Div, ElementId, IntoElement, Pixels, SharedString, Stateful, Window, div, px, rems};
 use std::rc::Rc;
 
-use crate::{BrowserTheme, ContentLayout, RADIUS_SM, SETTINGS_CONTROL_GAP, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XL, SPACE_XS, TEXT_SM, TEXT_XS, Scrollable, ScrollableElement, column, full_size_column, row, settings_control_size_rem, settings_legend, supporting_text};
+use crate::{BrowserTheme, ContentLayout, RADIUS_SM, SETTINGS_CONTROL_GAP, SPACE_2XL, SPACE_MD, SPACE_SM, SPACE_XS, TEXT_SM, TEXT_XS, Scrollable, ScrollableElement, column, full_size_column, row, settings_control_size_rem, settings_legend, supporting_text};
 
 /// Shared outline and height for settings controls.
 pub fn settings_control_frame(theme: BrowserTheme) -> Div {
@@ -108,20 +108,20 @@ pub fn settings_choice_field<T: Copy + 'static>(
     settings_field(label, SettingsControlWidth::Full, theme).child(settings_choices(id, buttons, theme))
 }
 
-/// Shared segmented-control construction for text, previews, and custom numeric controls.
+/// Choices wrap at their content widths when the container is too narrow.
 pub fn settings_choices(id: impl Into<ElementId>, buttons: impl IntoIterator<Item = Button>, theme: BrowserTheme) -> Stateful<Div> {
-    let buttons: Vec<_> = buttons.into_iter().map(|button| button.h_full().min_h_0()).collect();
-    settings_choice_row(buttons.len().max(1) as u16, theme).id(id).children(buttons)
+    let buttons = buttons.into_iter().map(|button| button.flex_auto().max_w_full().h_auto().min_h(rems(settings_control_size_rem())));
+    settings_choice_group(theme).h_auto().min_h(rems(settings_control_size_rem())).flex().flex_wrap().id(id).children(buttons)
 }
 
-/// Browser and reader settings share their section insets and rhythm.
-pub fn settings_section(theme: BrowserTheme) -> Div {
-    div().w_full().min_w_0().column(SPACE_MD).py(px(SPACE_MD)).border_b_1().border_color(theme.rule)
+/// The settings container supplies the outer spacing between sections.
+pub fn settings_section(_theme: BrowserTheme) -> Div {
+    div().w_full().min_w_0().column(SPACE_MD)
 }
 
-/// Whole fields wrap at their content minimums before sharing spare width.
+/// Whole fields wrap at their preferred widths before sharing spare width.
 pub fn settings_columns(settings: impl IntoIterator<Item = Div>) -> Div {
-    settings_fields().children(settings.into_iter().map(|setting| setting.w_auto().flex_1().min_w_auto().max_w_full()))
+    settings_fields().children(settings.into_iter().map(|setting| setting.w_auto().flex_auto().min_w_0().max_w_full()))
 }
 
 /// Label and control measurement share one width policy in every settings surface.
@@ -139,7 +139,8 @@ pub fn settings_fieldset(title: impl Into<SharedString>, theme: BrowserTheme) ->
 }
 
 pub(crate) fn settings_section_header(title: impl Into<SharedString>, theme: BrowserTheme) -> Div {
-    crate::spread_row(SPACE_SM).w_full().min_h(rems(settings_control_size_rem())).flex_wrap().text_color(theme.text).child(crate::section_title(title.into()).flex_1())
+    // Move the section gap from below the heading to above it.
+    crate::spread_row(SPACE_SM).w_full().pt(px(SPACE_MD)).mb(px(-SPACE_MD)).flex_wrap().text_color(theme.text).child(crate::section_title(title.into()).flex_1().text_center())
 }
 
 pub fn settings_block() -> Div {
@@ -159,7 +160,7 @@ pub enum SettingsContentWidth {
 }
 
 pub fn settings_stack() -> Div {
-    column(SPACE_XL).w_full().min_w_0()
+    column(0.0).gap(rems(1.0)).w_full().min_w_0()
 }
 
 pub fn browser_settings_content(width: SettingsContentWidth) -> Div {
@@ -167,11 +168,11 @@ pub fn browser_settings_content(width: SettingsContentWidth) -> Div {
         SettingsContentWidth::Standard => 640.0,
         SettingsContentWidth::Wide => 1440.0,
     };
-    settings_stack().max_w(px(max_width)).px(px(SPACE_SM)).py(px(SPACE_LG))
+    settings_stack().max_w(px(max_width)).px(px(SPACE_SM)).py(rems(1.0))
 }
 
-fn settings_ruled_row(color: gpui::Hsla) -> Div {
-    row(SPACE_SM).w_full().py(px(SPACE_SM)).border_t_1().border_color(color)
+fn settings_row() -> Div {
+    row(SPACE_SM).w_full().py(px(SPACE_SM))
 }
 
 /// What went wrong, said inside the group it went wrong in.
@@ -180,13 +181,10 @@ fn settings_ruled_row(color: gpui::Hsla) -> Div {
 /// of the page reported a theme that would not save from below the library
 /// list, where nobody flipping a theme is looking.
 pub fn browser_settings_group_error(text: impl Into<SharedString>, theme: BrowserTheme) -> Div {
-    settings_ruled_row(theme.danger).text_size(rems(TEXT_XS)).text_color(theme.danger).child(text.into())
+    settings_row().text_size(rems(TEXT_XS)).text_color(theme.danger).child(text.into())
 }
 
 /// One setting: its name on the left, its control on the right.
-///
-/// Rows have a leading separator; callers remove it from the first row so
-/// section headings remain unruled.
 ///
 /// The row wraps rather than squashing. Several of the controls it carries are
 /// bounded — a choice group is up to the theme picker's width, and a stepper
@@ -197,7 +195,7 @@ pub fn browser_settings_group_error(text: impl Into<SharedString>, theme: Browse
 /// the width its own contents stop fitting at, which is the right width whatever
 /// the window is doing.
 pub fn browser_settings_compact_row(title: impl Into<SharedString>, choices: impl IntoElement, theme: BrowserTheme) -> Div {
-    settings_ruled_row(theme.rule).flex_wrap().justify_between().child(supporting_text(title.into(), theme).flex_none().max_w_full()).child(choices)
+    settings_row().flex_wrap().justify_between().child(supporting_text(title.into(), theme).flex_none().max_w_full()).child(choices)
 }
 
 
@@ -205,6 +203,9 @@ pub fn browser_settings_page() -> Scrollable<Div> {
     full_size_column().items_center().overflow_y_scrollbar()
 }
 
+/// Two sections side by side. Sections have no rules, so the gutter is what
+/// separates them: wider than the gaps inside a section, and wrapped columns
+/// sit as far apart as stacked sections.
 pub fn browser_settings_pair(left: Div, right: Div, minimum_column: Pixels) -> Div {
-    div().w_full().min_w_0().row(SPACE_MD).flex_wrap().items_start().children([left, right].map(|content| div().min_w_0().flex_1().flex_basis(minimum_column).child(content)))
+    div().w_full().min_w_0().flex().gap_x(px(SPACE_2XL)).gap_y(rems(1.0)).flex_wrap().items_start().children([left, right].map(|content| div().min_w_0().flex_1().flex_basis(minimum_column).child(content)))
 }

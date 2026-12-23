@@ -5,7 +5,7 @@ edition = "2024"
 
 [features]
 default = ["native-rodio"]
-kobo = ["dep:rodio"]
+kobo = ["dep:rodio", "audio-playback/kobo"]
 native-rodio = ["dep:rodio", "rodio/playback", "audio-playback/device"]
 
 [lib]

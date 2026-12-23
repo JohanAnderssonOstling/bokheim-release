@@ -1,19 +1,16 @@
 use super::*;
 
-#[derive(Clone)]
 pub(super) enum Space {
     Device(usize),
-    Indexed(Vec<[u8; 3]>),
     Icc(Box<moxcms::ColorProfile>, usize),
 }
 impl Space {
     pub(super) fn channels(&self) -> usize {
         match self {
             Self::Device(n) | Self::Icc(_, n) => *n,
-            Self::Indexed(_) => 1,
         }
     }
-    pub(super) fn icc(bytes: &[u8], channels: usize) -> Option<Self> {
+    fn icc(bytes: &[u8], channels: usize) -> Option<Self> {
         if bytes.len() > 4 * 1024 * 1024 {
             return None;
         }
@@ -26,19 +23,10 @@ impl Space {
         };
         (channels == count).then_some(Self::Icc(Box::new(profile), channels))
     }
+    /// `samples` holds exactly `channels()` bytes per pixel; the caller checks.
     pub(super) fn rgb(&self, samples: Vec<u8>, width: u32, height: u32) -> Option<RgbImage> {
-        let pixels = usize::try_from(u64::from(width) * u64::from(height)).ok()?;
-        if samples.len() != pixels.checked_mul(self.channels())? {
-            return None;
-        }
+        let pixels = samples.len() / self.channels();
         match self {
-            Self::Indexed(palette) => {
-                let mut rgb = Vec::with_capacity(pixels * 3);
-                for index in samples {
-                    rgb.extend_from_slice(palette.get(usize::from(index).min(palette.len() - 1))?);
-                }
-                RgbImage::from_raw(width, height, rgb)
-            }
             Self::Icc(profile, n) => {
                 let layout = match n {
                     1 => moxcms::Layout::Gray,
@@ -67,41 +55,15 @@ impl Space {
     }
 }
 
+/// Device spaces (or the page's Default replacement for them), named
+/// resources and ICC profiles. Palettes, calibrated, Lab and other spaces
+/// require PDFium.
 pub(super) fn resolve_space(document: &Document, resources: &Dictionary, object: &Object) -> Option<Space> {
-    resolve_inner(document, resources, object, 0)
-}
-fn resolve_inner(document: &Document, resources: &Dictionary, object: &Object, depth: usize) -> Option<Space> {
-    if depth > 8 {
-        return None;
-    }
     let mut object = object;
     let mut use_default = true;
     for _ in 0..32 {
         object = resolve(document, object)?;
         if let Ok(array) = object.as_array() {
-            match array.first()?.as_name().ok()? {
-                b"Indexed" if array.len() == 4 => {
-                    let base = resolve_inner(document, resources, &array[1], depth + 1)?;
-                    if matches!(base, Space::Indexed(_)) {
-                        return None;
-                    }
-                    let high = resolve(document, &array[2])?.as_i64().ok()?;
-                    if !(0..=255).contains(&high) {
-                        return None;
-                    }
-                    let lookup = resolve(document, &array[3])?;
-                    let bytes = match lookup {
-                        Object::String(bytes, _) => bytes.clone(),
-                        Object::Stream(stream) => stream.get_plain_content_with_limit(1024).ok()?,
-                        _ => return None,
-                    };
-                    let length = (high as usize + 1) * base.channels();
-                    let rgb = base.rgb(bytes.get(..length)?.to_vec(), high as u32 + 1, 1)?;
-                    return Some(Space::Indexed(rgb.pixels().map(|p| p.0).collect()));
-                }
-                _ => (),
-            }
-            // CalGray, CalRGB, Lab and other unsupported spaces require PDFium.
             if array.len() != 2 || array[0].as_name().ok()? != b"ICCBased" {
                 return None;
             }

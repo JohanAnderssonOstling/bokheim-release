@@ -1,5 +1,5 @@
 //! Bounded read-ahead for text extracted by the reader's UI thread.
-use super::{FIRST_CHUNK_CHARS, MAX_CHUNK_CHARS, SpeechChunk, SpeechEvent};
+use super::{MAX_CHUNK_CHARS, SpeechChunk, SpeechEvent};
 use async_channel::Sender;
 use std::collections::VecDeque;
 
@@ -19,7 +19,6 @@ pub(super) struct TextPrefetch {
     ready: VecDeque<((usize, u32), Option<SpeechChunk>)>,
     requested: bool,
     next: (usize, u32),
-    opening_pending: bool,
     queued_chars: usize,
 }
 
@@ -28,7 +27,6 @@ impl TextPrefetch {
         self.ready.clear();
         self.requested = false;
         self.next = (index, cursor);
-        self.opening_pending = true;
         self.queued_chars = 0;
     }
 
@@ -49,9 +47,8 @@ impl TextPrefetch {
     pub fn request(&mut self, generation: u64, end: usize, rate: f32, events: &Sender<SpeechEvent>) {
         if self.can_request(end, rate) {
             let (index, cursor) = self.next;
-            let max_chars = if self.opening_pending { FIRST_CHUNK_CHARS } else { MAX_CHUNK_CHARS };
             self.requested = true;
-            let _ = events.try_send(SpeechEvent::Requested { generation, index, cursor, max_chars });
+            let _ = events.try_send(SpeechEvent::Requested { generation, index, cursor, max_chars: MAX_CHUNK_CHARS });
         }
     }
 
@@ -63,9 +60,6 @@ impl TextPrefetch {
             Some(next) => (index, next),
             _ => (index + 1, 0),
         };
-        if chunk.as_ref().is_some_and(|chunk| !chunk.text.trim().is_empty()) {
-            self.opening_pending = false;
-        }
         self.queued_chars += estimated_chars(&chunk);
         self.ready.push_back(((index, cursor), chunk));
         self.requested = false;
@@ -131,18 +125,18 @@ mod tests {
         assert!(!prefetch.has_ready());
         assert_eq!(prefetch.queued_chars, 0);
         prefetch.request(2, 10, 1.0, &sender);
-        assert!(matches!(events.try_recv().unwrap(), SpeechEvent::Requested { index: 8, cursor: 50, max_chars: FIRST_CHUNK_CHARS, .. }));
+        assert!(matches!(events.try_recv().unwrap(), SpeechEvent::Requested { index: 8, cursor: 50, max_chars: MAX_CHUNK_CHARS, .. }));
     }
 
     #[test]
-    fn empty_items_keep_the_short_opening_chunk_but_still_have_a_bounded_queue() {
+    fn empty_items_still_have_a_bounded_queue() {
         let (sender, events) = async_channel::unbounded();
         let mut prefetch = TextPrefetch::default();
         prefetch.reset(0, 0);
         let mut count = 0;
         while prefetch.can_request(10000, 1.0) {
             prefetch.request(1, 10000, 1.0, &sender);
-            assert!(matches!(events.try_recv().unwrap(), SpeechEvent::Requested { index, max_chars: FIRST_CHUNK_CHARS, .. } if index == count));
+            assert!(matches!(events.try_recv().unwrap(), SpeechEvent::Requested { index, max_chars: MAX_CHUNK_CHARS, .. } if index == count));
             prefetch.provide(count, 0, None);
             count += 1;
         }

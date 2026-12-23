@@ -8,7 +8,7 @@ from pathlib import Path
 import runpy
 import shutil
 
-from prepare import ASSET_SHA256 as VOICE_SHA256, prepare
+from prepare import ASSET_SHA256 as VOICE_SHA256, prepare, record_alba_changes
 
 REQUIRED = ("libsherpa-onnx-c-api.so", "libonnxruntime.so")
 
@@ -32,6 +32,7 @@ def prepare_minimal(destination, ndk, sdk, source_work, jobs, offline):
         prepare(voice, offline=offline)
         shutil.copy2(bundle / "models/alba/en_GB-alba-medium.ort", model)
         marker.write_text(identity + "\n")
+    record_alba_changes(voice, converted=True)
     (voice / "en_GB-alba-medium.onnx").unlink(missing_ok=True)
     installed = destination / "jniLibs/arm64-v8a"
     installed.mkdir(parents=True, exist_ok=True)

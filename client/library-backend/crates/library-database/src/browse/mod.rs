@@ -8,10 +8,10 @@ mod author_query;
 mod books;
 mod cards;
 mod catalog;
+mod collections;
 pub(crate) mod facets;
 pub(crate) mod options;
 mod ordering;
-mod profile;
 pub(crate) mod result;
 pub mod rows;
 mod source;
@@ -43,9 +43,9 @@ impl crate::Database {
         options.search.clear();
         let root = query.location;
         if matches!(root, BrowseLocation::Catalog(_)) {
-            crate::catalog::read(|catalog| self.with_read_snapshot(|| self.book_query(Some(catalog), &options)?.tree(root)?.hierarchy(&options)))
+            crate::catalog::read(|catalog| self.with_read_snapshot(|| Ok(self.book_query(Some(catalog), &options)?.tree(root)?.hierarchy(&options))))
         } else {
-            self.with_read_snapshot(|| self.book_query(None, &options)?.tree(root)?.hierarchy(&options))
+            self.with_read_snapshot(|| Ok(self.book_query(None, &options)?.tree(root)?.hierarchy(&options)))
         }
     }
 }

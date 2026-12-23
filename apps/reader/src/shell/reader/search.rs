@@ -1,6 +1,6 @@
 //! Search scheduling, worker lifetime and result presentation shared by document readers.
 use super::{Document, ReaderView};
-use crate::settings::SidebarTab;
+use crate::settings::{ListTab, SidebarTab};
 use crate::shell::sidebar::model::ChapterGroups;
 use async_channel::Receiver;
 use gpui::{App, Context, Task, Window};
@@ -63,8 +63,9 @@ impl SearchState {
 
 impl ReaderView {
     pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.available_tabs().contains(&SidebarTab::Search) {
-            self.select_sidebar_tab(SidebarTab::Search, window, cx);
+        let search = SidebarTab::List(ListTab::Search);
+        if self.available_tabs().contains(&search) {
+            self.select_sidebar_tab(search, window, cx);
             self.search_panel.update(cx, |panel, cx| panel.focus_query(window, cx));
         }
     }
@@ -111,11 +112,14 @@ impl ReaderView {
 
     fn schedule_search(&mut self, cx: &mut Context<Self>) {
         self.search.pending = true;
-        self.reset_search_results(cx);
         if self.search.ready_query().is_none() {
+            self.reset_search_results(cx);
             self.search.pending = false;
             return;
         }
+        // Keep the previous results listed until the new search finds its first,
+        // but stop the old search from adding to them.
+        self.search.task = None;
         let timer = cx.background_executor().timer(SEARCH_DEBOUNCE);
         self.search.task = Some(cx.spawn(async move |this, cx| {
             timer.await;
@@ -166,9 +170,15 @@ impl ReaderView {
     }
 
     fn collect_search<T: 'static>(&mut self, batches: Receiver<T>, worker: Task<()>, append: fn(&mut Self, T, &mut Context<Self>), cx: &mut Context<Self>) {
+        // While earlier results are listed, the new ones wait and replace them in
+        // one step, so the count never drops and climbs again. Otherwise they stream in.
+        let replacing = self.search.total > 0;
         self.search.task = Some(cx.spawn(async move |this, cx| {
+            let mut held = Vec::new();
             while let Ok(batch) = batches.recv().await {
-                if this
+                if replacing {
+                    held.push(batch);
+                } else if this
                     .update(cx, |reader, cx| {
                         append(reader, batch, cx);
                         reader.rebuild_search_results(cx);
@@ -180,7 +190,30 @@ impl ReaderView {
             }
             drop(batches);
             worker.await;
+            // A search that found nothing still replaces the previous results.
+            if replacing {
+                let _ = this.update(cx, |reader, cx| {
+                    reader.discard_old_results(cx);
+                    for batch in held {
+                        append(reader, batch, cx);
+                    }
+                    reader.rebuild_search_results(cx);
+                });
+            }
         }));
+    }
+
+    fn discard_old_results(&mut self, cx: &mut Context<Self>) {
+        // Not `clear`, which would also drop the running search this is called from.
+        let search = &mut self.search;
+        search.matches.clear();
+        search.total = 0;
+        search.current = None;
+        search.generation = search.generation.wrapping_add(1);
+        search.groups = ChapterGroups::default();
+        if let Document::Pdf(document) = &self.document {
+            document.update(cx, |pdf, cx| pdf.clear_search(cx));
+        }
     }
 
     pub(crate) fn clear_search(&mut self, cx: &mut Context<Self>) {
@@ -254,7 +287,7 @@ impl ReaderView {
                     };
                     renderer.apply(RendererCommand::NavigateSearchTo(index), cx);
                 });
-                #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+                #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
                 self.tts_navigation_changed(cx);
             }
             Document::Pdf(document) => document.update(cx, |pdf, cx| pdf.go_to_search_hit(index, cx)),

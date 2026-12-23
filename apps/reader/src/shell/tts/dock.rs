@@ -10,7 +10,8 @@ use gpui_component::{Disableable, IconName};
 use ui_components::{self as components, PlaybackTransportAction, playback_secondary_button};
 use ui_text::text;
 
-use super::{Narration, voice_picker};
+use super::Narration;
+use super::voice_picker;
 use crate::settings::ReaderSettings;
 
 /// Scales of the voice's pauses inside a paragraph, in percent, on the same
@@ -70,7 +71,7 @@ pub(crate) fn render(state: &Playback<Narration>, compact: bool, theme: componen
             ReaderSettings::update(cx, |preferences| preferences.narration.paragraph_pause_ms = ms);
         }
     };
-    let speed = speed_button("tts-speed", rate, theme).when(compact, |button| button.size(rems(2.0)).min_w_0().p_0().text_size(rems(0.75))).debug_selector(|| "tts-speed".into()).tooltip(text!(reader::reading_speed));
+    let speed = speed_button("tts-speed", rate, theme).when(compact, |button| button.size(rems(2.0)).min_w_0().p_0().text_size(rems(0.75))).debug_selector(|| "tts-speed".into()).without_tooltip().aria_label(text!(reader::reading_speed));
     let sentence_pauses = SENTENCE_PAUSES_PERCENT.map(|percent| (Timing::SentencePause(percent), SharedString::from(format_playback_rate(percent as f64 / 100.0)), percent == sentence_pause));
     let paragraph_pauses = PARAGRAPH_PAUSES_MS.map(|ms| (Timing::ParagraphPause(ms), SharedString::from(format!("{}s", ms as f32 / 1000.0)), ms == paragraph_pause));
     let timing = speed_menu(rate)
@@ -81,7 +82,7 @@ pub(crate) fn render(state: &Playback<Narration>, compact: bool, theme: componen
         .with_row(PlaybackMenu::new("tts-paragraph-pause", text!(reader::paragraph_pause), paragraph_pauses));
     let speed = timing.button(speed, compact, Anchor::BottomRight, set_timing);
 
-    let voice = voice_picker::button(choice.as_ref(), compact, cx);
+    let audio_control = voice_picker::button(choice.as_ref(), compact, cx);
 
     let sleep_plan = state.sleep_plan();
     let sleep = sleep_button("tts-sleep", sleep_plan, compact, theme).when(compact, |button| button.size(rems(2.0)).min_w_0().p_0().text_size(rems(0.75))).debug_selector(|| "tts-sleep".into());
@@ -100,12 +101,12 @@ pub(crate) fn render(state: &Playback<Narration>, compact: bool, theme: componen
         .debug_selector(|| "tts-close".into())
         .on_click(cx.listener(|reader, _, _, cx| reader.close_tts_dock(cx)));
     let dock = if compact {
-        let controls = [voice, speed].into_iter().chain(transport.into_iter().map(IntoElement::into_any_element)).chain([sleep, close.into_any_element()]);
+        let controls = [audio_control, speed].into_iter().chain(transport.into_iter().map(IntoElement::into_any_element)).chain([sleep, close.into_any_element()]);
         components::player_dock_evenly(controls, theme)
     } else {
         let transport = components::player_dock_transport(None, transport, theme);
         let tools = components::player_dock_tools().child(sleep).child(speed).child(close);
-        components::player_dock(voice, transport, tools, false, theme)
+        components::player_dock(audio_control, transport, tools, false, theme)
     };
     dock.id("tts-dock").on_scroll_wheel(|_, _, cx| cx.stop_propagation()).into_any_element()
 }

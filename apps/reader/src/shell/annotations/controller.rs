@@ -6,7 +6,7 @@ use book_model::{AnnotationAnchor, PdfAnnotationAnchor};
 use gpui::{App, AppContext, Context, Entity, Window};
 use library_backend::Annotation;
 use pdf_view_gpui::PdfSelectionSnapshot;
-use skrift_column_paginator::FrameGeometryCacheKey;
+use skrift_column_paginator::{FrameGeometryCacheKey, RendererAnnotation};
 
 use super::recurring::{Occurrence, annotation_specificity};
 use super::scopes::RecurringEditorContext;
@@ -48,11 +48,13 @@ pub(crate) struct AnnotationController {
     /// until the reload after its creation arrives.
     pub(crate) selected: Option<String>,
     pub(crate) editing: Option<Entity<AnnotationEditor>>,
+    /// The passage of a library text hit the book was opened at.
+    pub(crate) text_hit: Option<RendererAnnotation>,
 }
 
 impl AnnotationController {
     pub(crate) fn new(session: AnnotationSession) -> Self {
-        Self { session, occurrences: Vec::new(), recurring_page: PageMatches::default(), editor: None, selected: None, editing: None }
+        Self { session, occurrences: Vec::new(), recurring_page: PageMatches::default(), editor: None, selected: None, editing: None, text_hit: None }
     }
 
     /// Writes the open editor's note and closes it.

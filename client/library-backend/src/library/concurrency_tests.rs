@@ -125,7 +125,7 @@ async fn failed_scan_releases_busy_state_and_can_scan_again() {
 
 #[tokio::test]
 async fn saving_a_reading_position_refreshes_the_library_before_delayed_sync() {
-    use library_model::{BrowseBookSort, BrowseChipSort, BrowseLocation, HomeShelf, LibraryBrowseQuery, ROOT_DIR_ID};
+    use library_model::{BrowseLocation, HomeShelf, LibraryBrowseQuery, ROOT_DIR_ID};
 
     let root = tempfile::tempdir().unwrap();
     let (service, handle) = fixture(root.path(), "http://127.0.0.1:1".parse().unwrap()).await;
@@ -154,11 +154,11 @@ async fn saving_a_reading_position_refreshes_the_library_before_delayed_sync() {
     };
     service.database.run(move |database| database.register_book(owned_import, false, None)).await.unwrap();
     let query = LibraryBrowseQuery {
-        location: BrowseLocation::Home(Some(HomeShelf::RecentlyRead)),
+        location: BrowseLocation::Home(HomeShelf::RecentlyRead),
         search: String::new(),
         file_types: Vec::new(),
-        chip_sort: BrowseChipSort::DefaultOrder,
-        book_sort: BrowseBookSort::DefaultOrder,
+        chip_sort: Default::default(),
+        book_sort: Default::default(),
         languages: Vec::new(),
         hide_finished: false,
         downloaded_only: false,
@@ -362,8 +362,8 @@ async fn browser_download_import_appears_on_home_before_enrichment() {
     assert_eq!(std::fs::read(library.path().join("download.epub")).unwrap(), bytes);
     assert!(std::iter::from_fn(|| updates.try_recv().ok()).any(|update| update == LibraryUpdate::Contents));
 
-    let mut query = LibraryBrowseQuery {
-        location: BrowseLocation::Home(Some(HomeShelf::RecentlyAdded)),
+    let query = LibraryBrowseQuery {
+        location: BrowseLocation::Home(HomeShelf::RecentlyAdded),
         search: String::new(),
         file_types: Vec::new(),
         languages: Vec::new(),
@@ -380,20 +380,6 @@ async fn browser_download_import_appears_on_home_before_enrichment() {
     assert_eq!(book.book_id(), Some(hash));
     assert!(book.downloaded);
     assert!(book.added_at >= started);
-    query.location = BrowseLocation::Home(None);
-    let owned_query = query.clone();
-
-    let home = service.database.run(move |database| database.browse(&owned_query)).await.unwrap();
-    let recent = home
-        .entries
-        .iter()
-        .filter_map(|entry| match entry {
-            BrowseEntry::Container(section) | BrowseEntry::Shelf(section) => Some(section),
-            _ => None,
-        })
-        .find(|section| section.parent.id == BrowseLocation::Home(Some(HomeShelf::RecentlyAdded)))
-        .unwrap();
-    assert_eq!(recent.entries.iter().filter_map(BrowseEntry::book).next().unwrap().book_id(), Some(hash));
 }
 
 #[tokio::test]

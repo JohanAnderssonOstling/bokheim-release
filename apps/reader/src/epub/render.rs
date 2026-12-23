@@ -9,7 +9,7 @@ use book_model::layout_fraction_progress;
 use fixed_page::PageScroll;
 use gpui::div;
 use gpui::prelude::*;
-use gpui::{App, ClipboardItem, Context, Div, IntoElement, KeyDownEvent, Pixels, Point, Stateful, TouchPhase, Window, px};
+use gpui::{App, ClipboardItem, Context, Div, IntoElement, KeyDownEvent, MouseDownEvent, PinchEvent, Pixels, Point, Stateful, TouchEvent, TouchPhase, Window, px};
 use html_view_gpui::HtmlPageSnapshot;
 use skrift_column_paginator::RendererCommand;
 use ui_components as components;
@@ -27,7 +27,7 @@ impl ReaderView {
     pub(crate) fn epub_render_document(reader: &mut ReaderView, sidebar_visible: bool, theme: components::BrowserTheme, window: &mut Window, cx: &mut Context<ReaderView>) -> DocumentFrame {
         components::ensure_text_fonts(&reader.title, cx);
         let Document::Epub(document) = &mut reader.document else { unreachable!("EPUB rendering requires an EPUB document") };
-        if document.image_preview.is_none() {
+        if !document.image_viewer_open() {
             document.image_backdrop = None;
         }
         document.apply_appearance(cx);
@@ -46,13 +46,13 @@ impl ReaderView {
             view.set_reading_ruler(ruler_style, ruler_lines, cx);
         });
         let plan = (renderer.entity_id(), f64::from(available_width), fitted_column_width, max_columns, column_gap);
-        if document.image_preview.is_none() && document.last_column_viewport_plan != Some(plan) {
+        if !document.image_viewer_open() && document.last_column_viewport_plan != Some(plan) {
             renderer.update(cx, |renderer, cx| {
                 renderer.queue_appearance(RendererCommand::SetColumnViewportPlan { available_width: plan.1, column_width: plan.2, column_count: plan.3, column_gap: plan.4 }, cx);
             });
             document.last_column_viewport_plan = Some(plan);
         }
-        let page_size = document.page_size.unwrap_or(window.viewport_size());
+        let page_size = document.page_bounds.map_or(window.viewport_size(), |bounds| bounds.size);
         let page_ready = document.renderer.read(cx).reading_document().is_some();
         let turn_frame = document.page_turn.as_mut().and_then(|turn| turn.frame(page_size, page_ready, window, cx));
         if turn_frame.is_none() {
@@ -81,11 +81,9 @@ impl ReaderView {
                     move |bounds, _, cx| {
                         measured.update(cx, |reader, cx| {
                             let Document::Epub(document) = &mut reader.document else { return };
-                            if document.page_size != Some(bounds.size) {
-                                document.page_size = Some(bounds.size);
-                                if document.page_turn.is_some() {
-                                    cx.notify();
-                                }
+                            if document.page_bounds != Some(bounds) {
+                                document.page_bounds = Some(bounds);
+                                cx.notify();
                             }
                         });
                     },
@@ -95,6 +93,7 @@ impl ReaderView {
                 .size_full(),
             )
             .on_scroll_wheel(cx.listener(|reader, event, window, cx| {
+                reader.document.epub_mut().cancel_pending_image();
                 let ruler_enabled = reader.reading_ruler_enabled(cx);
                 if let Some((forward, vertical)) = reader.document.epub_mut().scroll(event, ruler_enabled, window, cx) {
                     reader.advance_from_gesture(forward, vertical, window, cx);
@@ -102,12 +101,20 @@ impl ReaderView {
             }));
         let percent = layout_fraction_progress(document.progress_fraction()).round() as u8;
         let chapter = reader.toc.active_title().unwrap_or(if document.document_title == reader.title { "" } else { &document.document_title }).to_owned();
-        DocumentFrame { document: document_body, chapter, progress_fraction: f32::from(percent) / 100.0, progress_detail: format!(text!(reader::through_book), percent) }
+        DocumentFrame { document: document_body, chapter, progress_fraction: f32::from(percent) / 100.0, page_label: None }
     }
 
     pub(crate) fn epub_decorate_page(page: Stateful<Div>, cx: &mut Context<ReaderView>) -> Stateful<Div> {
         page.capture_key_down(cx.listener(|reader, event: &KeyDownEvent, window, cx| {
             let Document::Epub(document) = &mut reader.document else { return };
+            document.cancel_pending_image();
+            if event.keystroke.key == "escape" && document.close_image() {
+                reader.focus_document(window, cx);
+                cx.notify();
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
             let Some(image) = &document.image_preview else { return };
             let modifiers = event.keystroke.modifiers;
             if event.keystroke.key == "c" && (modifiers.control || modifiers.platform) && !modifiers.alt && !modifiers.shift {
@@ -116,12 +123,12 @@ impl ReaderView {
                 cx.stop_propagation();
                 return;
             }
-            #[cfg(all(feature = "image-zoom", not(feature = "kobo")))]
+            #[cfg(feature = "image-zoom")]
             if (modifiers.control || modifiers.platform) && !modifiers.alt && matches!(event.keystroke.key.as_str(), "+" | "=" | "-" | "0") {
                 document.image_canvas.update(cx, |canvas, cx| {
                     match event.keystroke.key.as_str() {
-                        "+" | "=" => canvas.zoom_by(1.2),
-                        "-" => canvas.zoom_by(1.0 / 1.2),
+                        "+" | "=" => canvas.zoom_by(components::IMAGE_ZOOM_STEP),
+                        "-" => canvas.zoom_by(1.0 / components::IMAGE_ZOOM_STEP),
                         "0" => canvas.camera = Default::default(),
                         _ => unreachable!(),
                     }
@@ -129,23 +136,46 @@ impl ReaderView {
                 });
                 window.prevent_default();
                 cx.stop_propagation();
-                return;
-            }
-            if event.keystroke.key == "escape" {
-                document.image_preview = None;
-                reader.focus_document(window, cx);
-                cx.notify();
-                window.prevent_default();
-                cx.stop_propagation();
             }
         }))
-        .capture_any_touch(cx.listener(|reader, event, window, cx| {
+        // Only presses cancel a pending image, never the release of the click
+        // that opened it.
+        .capture_any_mouse_down(cx.listener(|reader, _: &MouseDownEvent, _, _| {
+            if let Document::Epub(document) = &mut reader.document {
+                document.cancel_pending_image();
+            }
+        }))
+        .capture_any_touch(cx.listener(|reader, event: &TouchEvent, window, cx| {
+            if event.phase == TouchPhase::Started
+                && let Document::Epub(document) = &mut reader.document
+            {
+                document.cancel_pending_image();
+            }
             if reader.dictionary.is_none() && reader.context_sheet.is_none() && reader.document.epub_mut().handle_selection_touch(event, window, cx) {
                 reader.dismiss_selection(cx);
             }
         }))
         .on_action(cx.listener(|reader, _: &PreviousSection, window, cx| reader.turn_section(false, window, cx)))
         .on_action(cx.listener(|reader, _: &NextSection, window, cx| reader.turn_section(true, window, cx)))
+        // Pinching scales the font once the fingers lift, so the book reflows
+        // a single time; on e-ink, intermediate layouts would only lag.
+        .on_pinch(cx.listener(|reader, event: &PinchEvent, _, cx| {
+            let Document::Epub(document) = &mut reader.document else { return };
+            if document.image_viewer_open() {
+                return;
+            }
+            match event.phase {
+                TouchPhase::Started => document.pinch_scale = Some(1.0),
+                TouchPhase::Moved => *document.pinch_scale.get_or_insert(1.0) *= 1.0 + event.delta,
+                TouchPhase::Ended => {
+                    if let Some(scale) = document.pinch_scale.take() {
+                        let size = ReaderSettings::preferences(cx).synchronized.font_size_px();
+                        FONT_SIZE.set((size * scale).round(), cx);
+                    }
+                }
+                TouchPhase::Cancelled => document.pinch_scale = None,
+            }
+        }))
         .on_action(cx.listener(|_, _: &IncreaseFont, _, cx| {
             FONT_SIZE.adjust(1.0, cx);
         }))
@@ -196,7 +226,7 @@ impl EpubDocument {
                     TouchPhase::Started | TouchPhase::Moved => {
                         if let Some(travel) = travel {
                             let preview = if ruler_enabled && travel.y.abs() >= travel.x.abs() { gpui::point(0.0, 0.0) } else { travel };
-                            if self.swipe_preview.drag_in_viewport(preview, self.page_size.unwrap_or(window.viewport_size())) {
+                            if self.swipe_preview.drag_in_viewport(preview, self.page_bounds.map_or(window.viewport_size(), |bounds| bounds.size)) {
                                 cx.notify();
                             }
                         }
@@ -282,7 +312,7 @@ impl EpubDocument {
         let moved = renderer.update(cx, |renderer, cx| if forward { renderer.next_page(cx) } else { renderer.previous_page(cx) });
         if moved {
             let drag = self.swipe_preview.take_offset();
-            self.page_turn = outgoing.and_then(|outgoing| PageTurn::new(outgoing, forward, drag, self.page_size.unwrap_or(window.viewport_size()), cx));
+            self.page_turn = outgoing.and_then(|outgoing| PageTurn::new(outgoing, forward, drag, self.page_bounds.map_or(window.viewport_size(), |bounds| bounds.size), cx));
         } else {
             // The first/last page is a rejected turn, just like a short drag.
             self.swipe_preview.settle();

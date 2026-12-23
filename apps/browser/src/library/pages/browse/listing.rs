@@ -29,6 +29,7 @@ pub(crate) enum BrowseKind {
     Catalog,
     Notebook,
     TextSearch,
+    Collection,
 }
 
 impl BrowseKind {
@@ -49,8 +50,9 @@ impl BrowseKind {
         // The catalog shown by author starts at `CatalogAuthor(None)`
         // instead; the navigator decides which.
         match self {
-            Self::Home => BrowseLocation::Home(None),
+            Self::Home => BrowseLocation::Home(library_model::HomeShelf::RecentlyRead),
             Self::Books => BrowseLocation::Books,
+            Self::Collection => BrowseLocation::Collection(None),
             Self::Folder => BrowseLocation::Folder(ROOT_DIR_ID),
             Self::Subject => BrowseLocation::Subject(library_model::ROOT_SUBJECT_ROUTE_ID),
             Self::Author => BrowseLocation::Author(None),
@@ -69,6 +71,7 @@ impl BrowseKind {
         match self {
             Self::Home => "home",
             Self::Books => "books",
+            Self::Collection => "collections",
             Self::Folder => "folder",
             Self::Subject => "subject",
             Self::Author => "author",
@@ -267,7 +270,10 @@ impl BrowseListing {
     }
 
     fn controls_for(kind: BrowseKind, mut controls: BrowseControls) -> BrowseControls {
-        if matches!(kind, BrowseKind::Home | BrowseKind::Notebook | BrowseKind::TextSearch) {
+        if kind == BrowseKind::Home {
+            return controls.formats_only();
+        }
+        if matches!(kind, BrowseKind::Notebook | BrowseKind::TextSearch) {
             return BrowseControls::default();
         }
         if kind != BrowseKind::Folder {
@@ -275,6 +281,9 @@ impl BrowseListing {
         }
         if kind == BrowseKind::Author {
             controls.book_sorts.clear();
+        }
+        if kind == BrowseKind::Collection {
+            controls.collection_sorts.retain(|sort| matches!(sort, BrowseChipSort::Alphabetical | BrowseChipSort::BookCount));
         }
         if kind == BrowseKind::Books {
             controls.collection_sorts.clear();
@@ -296,6 +305,14 @@ impl BrowseListing {
         self.book_start = self.items.entries.iter().position(|entry| matches!(entry, BrowseEntry::Book(_))).unwrap_or(self.items.entries.len());
         self.notebook = notebook;
         self.controls = Self::controls_for(self.kind, BrowseControls::library_with_facets(&language_counts, &format_counts));
+        match query.location {
+            BrowseLocation::Collection(None) => self.controls.book_sorts.clear(),
+            BrowseLocation::Collection(Some(_)) => self.controls.collection_sorts.clear(),
+            _ => {}
+        }
+        if matches!(query.location, BrowseLocation::RemoteCatalog(_)) {
+            self.controls = BrowseControls::default();
+        }
         self.installed_query = Some(query);
         path
     }
@@ -329,9 +346,9 @@ pub(super) fn is_author_heading(location: BrowseLocation) -> bool {
     matches!(location, BrowseLocation::Author(Some(_)) | BrowseLocation::CatalogAuthor(Some(_)))
 }
 
-/// Home and author shelves show books; container previews show only nested entries.
+/// Author shelves show books; container previews show only nested entries.
 pub(super) fn is_book_shelf(location: BrowseLocation) -> bool {
-    matches!(location, BrowseLocation::Home(_) | BrowseLocation::Author(_) | BrowseLocation::CatalogAuthor(_))
+    matches!(location, BrowseLocation::Author(_) | BrowseLocation::CatalogAuthor(_))
 }
 
 #[cfg(test)]

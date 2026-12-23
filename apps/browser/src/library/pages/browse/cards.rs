@@ -5,8 +5,11 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use gpui::{App, AppContext as _, Context, Entity, IntoElement, Render, Subscription, Window, point};
+use gpui::prelude::*;
+use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, point};
+use gpui_component::{Disableable, IconName};
 use library_model::BrowseLocation;
+use ui_components as components;
 
 use super::events::{BrowseEvent, BrowseEvents};
 use super::input::BrowseInput;
@@ -15,7 +18,7 @@ use super::listing::{BrowseItem, resolve_items};
 use super::navigator::{BrowseNavigator, Loaded};
 use super::selection::BrowseSelection;
 use crate::NavigationKey;
-use crate::library::widgets::{Paginator, PaginatorAxis, PaginatorContent, PaginatorGroup, PaginatorPosition, activate_paginator, new_paginator};
+use crate::library::widgets::{Paginator, PaginatorAxis, PaginatorContent, PaginatorEvent, PaginatorGroup, PaginatorPosition, activate_paginator, new_paginator};
 
 pub(super) struct PagedCards {
     navigator: Entity<BrowseNavigator>,
@@ -26,7 +29,7 @@ pub(super) struct PagedCards {
     section_positions: Rc<RefCell<HashMap<BrowseLocation, PaginatorPosition>>>,
     pending_install: Option<Loaded>,
     positions: HashMap<(BrowseLocation, bool), PaginatorPosition>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 5],
 }
 
 impl PagedCards {
@@ -61,6 +64,13 @@ impl PagedCards {
             }),
             BrowseSelection::track_paginator(&selection, &paginator, cx, |cards, cx| cards.navigator.read(cx).listing.items.clone()),
             cx.observe_global::<crate::preferences::CoverTextSetting>(|cards, cx| cards.refresh_layout(cx)),
+            cx.observe(&navigator, |_, _, cx| cx.notify()),
+            cx.subscribe(&paginator, |cards, _, event: &PaginatorEvent, cx| {
+                if let PaginatorEvent::MoreItemsNeeded = event {
+                    cards.navigator.update(cx, |navigator, cx| navigator.load_more_catalog(cx));
+                }
+                cx.notify();
+            }),
         ];
         Self { navigator, selection, events, books_only: false, paginator, section_positions: Rc::default(), positions: HashMap::new(), pending_install: None, _subscriptions: subscriptions }
     }
@@ -72,7 +82,9 @@ impl PagedCards {
         let (groups, content) = self.groups(cx);
         let location = self.navigator.read(cx).destination.location;
         let restored = loaded.left.and_then(|_| self.positions.get(&(location, self.books_only)).cloned());
-        self.paginator.update(cx, |paginator, cx| paginator.install_groups(groups, content, loaded.refresh, restored.as_ref(), cx));
+        self.paginator.update(cx, |paginator, cx| {
+            paginator.install_groups(groups, content, loaded.refresh, restored.as_ref(), cx);
+        });
         if self.selection.read(cx).owns_paginator(&self.paginator) {
             let items = self.navigator.read(cx).listing.items.clone();
             self.selection.update(cx, |selection, cx| selection.select_paginator(self.paginator.clone(), &items, cx));
@@ -164,6 +176,22 @@ impl Render for PagedCards {
         if let Some(loaded) = self.pending_install.take() {
             self.install(&loaded, cx);
         }
-        self.paginator.clone()
+        let navigator = self.navigator.read(cx);
+        let remote = matches!(navigator.destination.location, BrowseLocation::RemoteCatalog(_));
+        let loading = navigator.is_loading();
+        let has_more = navigator.catalog_has_more() && !loading && navigator.error().is_none();
+        self.paginator.update(cx, |paginator, cx| paginator.set_has_more(has_more, cx));
+        let paginator = self.paginator.read(cx);
+        let ready = paginator.page_turn_ready() || paginator.is_empty();
+        let previous = paginator.has_previous() && ready;
+        let next = paginator.has_next() && ready;
+        let controls = remote.then(|| {
+            components::action_row().justify_end().children([(false, previous, IconName::ChevronLeft, "Previous page"), (true, next, IconName::ChevronRight, "Next page")].map(|(next, enabled, icon, label)| {
+                components::icon_button(("catalog-page", usize::from(next)), label, icon).disabled(!enabled).on_click(cx.listener(move |cards, _, _, cx| {
+                    cards.paginator.update(cx, |paginator, cx| if next { paginator.next_with_axis(PaginatorAxis::Vertical, cx) } else { paginator.previous_with_axis(PaginatorAxis::Vertical, cx) });
+                }))
+            }))
+        });
+        components::full_size_column().child(components::remaining_space_column().child(self.paginator.clone())).children(controls)
     }
 }

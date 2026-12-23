@@ -16,7 +16,6 @@ book-inspection = { path = "../../client/library-backend/crates/book-inspection"
 book-model = { path = "../../shared/book-model" }
 content-address = { path = "../../shared/content-address" }
 flate2 = "1"
-image = { workspace = true, features = ["gif", "jpeg", "png", "webp"] }
 metadata-contract = { path = "../../shared/metadata-contract" }
 ring = "0.17"
 reqwest = { workspace = true, features = ["blocking", "rustls-no-provider"] }
@@ -33,3 +32,4 @@ zip.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+image = { workspace = true, features = ["jpeg", "png"] }

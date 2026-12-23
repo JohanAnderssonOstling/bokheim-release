@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub struct BackendLaunch {
     data_dir: PathBuf,
     default_library_root: PathBuf,
-    discovery: Option<(String, PathBuf)>,
+    discover_libraries: bool,
     configured_library_storage: bool,
 }
 
@@ -22,7 +22,7 @@ impl BackendLaunch {
         // Desktop startup opens instance and update locks before the backend
         // registry, which otherwise creates this directory on first launch.
         fs::create_dir_all(&data_dir).map_err(|error| format!("failed to create app-data directory {}: {error}", data_dir.display()))?;
-        Ok(Self { data_dir, default_library_root, discovery: None, configured_library_storage: false })
+        Ok(Self { data_dir, default_library_root, discover_libraries: false, configured_library_storage: false })
     }
 
     /// Location for platform-owned files such as desktop instance locks and UI sessions.
@@ -38,11 +38,11 @@ impl BackendLaunch {
         self
     }
 
-    /// Use this root for discovery and future libraries, registering a fallback
-    /// only when none exist. Saved locations continue to take precedence.
-    pub fn with_library_discovery(mut self, root: PathBuf, fallback_name: String, fallback_path: PathBuf) -> Self {
+    /// Use this root for future libraries and register the libraries found in
+    /// it. Saved locations continue to take precedence.
+    pub fn with_library_discovery(mut self, root: PathBuf) -> Self {
         self.default_library_root = root;
-        self.discovery = Some((fallback_name, fallback_path));
+        self.discover_libraries = true;
         self
     }
 
@@ -60,11 +60,8 @@ impl BackendLaunch {
                 app_preferences::library_folder::set_library_save_location(context.preferences.storage_root(), &self.default_library_root.to_string_lossy())?;
             }
         }
-        if let Some((name, fallback)) = self.discovery {
+        if self.discover_libraries {
             context.registry.discover(&self.default_library_root)?;
-            if context.registry.entries()?.is_empty() {
-                context.registry.create(&name, Some(fallback.to_string_lossy().into_owned()))?;
-            }
         }
         Ok(context)
     }

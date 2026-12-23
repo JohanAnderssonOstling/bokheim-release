@@ -52,14 +52,12 @@ JOIN book_transfer transfer ON transfer.content_hash=b.content_hash
 LEFT JOIN sync_state_version record ON record.state_key=b.content_hash AND record.state_kind='book_add' AND record.state_subkey=''
 WHERE b.content_hash=:hash AND b.deleted_at IS NULL AND transfer.cover_state='lookup';
 
--- name: facts_complete_cover!
+-- name: facts_complete_without_cover!
 -- param: hash: &BookId
 -- param: body: Option<&[u8]>
--- param: has_cover: bool
-INSERT INTO book_transfer(content_hash,cover_state)
-SELECT b.content_hash,CASE WHEN :has_cover THEN 'ready' ELSE 'no_cover' END
-FROM book b
-LEFT JOIN sync_state_version record ON record.state_key=b.content_hash AND record.state_kind='book_add' AND record.state_subkey=''
-WHERE b.content_hash=:hash AND b.deleted_at IS NULL AND (:has_cover OR record.body IS :body)
-ON CONFLICT(content_hash) DO UPDATE SET cover_state=excluded.cover_state
-WHERE :has_cover OR book_transfer.cover_state='lookup';
+-- Providers had no cover for the metadata that was looked up; changed
+-- metadata keeps the lookup pending.
+UPDATE book_transfer SET cover_state='no_cover'
+WHERE content_hash=:hash AND cover_state='lookup'
+  AND EXISTS(SELECT 1 FROM book b WHERE b.content_hash=:hash AND b.deleted_at IS NULL)
+  AND (SELECT record.body FROM sync_state_version record WHERE record.state_key=:hash AND record.state_kind='book_add' AND record.state_subkey='') IS :body;

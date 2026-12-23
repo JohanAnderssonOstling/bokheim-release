@@ -338,14 +338,6 @@ impl AssetStore {
         }
     }
 
-    pub async fn remove_thumbnail(&self, book_id: BookId) -> Result<(), AssetStoreError> {
-        self.metadata(move |store| {
-            imp::remove_thumbnail(&store.0, book_id)?;
-            Ok(())
-        })
-        .await
-    }
-
     pub async fn thumbnail_exists(&self, book_id: &BookId) -> Result<bool, AssetStoreError> {
         let owned_book = *book_id;
         self.metadata(move |store| imp::thumbnail_exists(&store.0, owned_book)).await

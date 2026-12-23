@@ -281,6 +281,7 @@ mod tests {
             author: "Writer".into(),
             progress: 0.0,
             downloaded: false,
+            no_cover: false,
             format_category: LibraryFileTypeFilter::Book,
             format: None,
             size_bytes: None,

@@ -36,7 +36,7 @@ pub enum BookTask {
     },
     HashAudiobookContent {},
     Thumbnail {
-        extension: String,
+        format: BookFormat,
     },
     TextMatches {
         format: BookFormat,
@@ -115,7 +115,7 @@ book_operations! {
     IndexText { format: BookFormat } => BookTextIndex, CpuResponse::TextIndex(index) => index;
     TextMatches { format: BookFormat, locations: Vec<BookTextLocation>, query: String } => Vec<BookTextMatch>, CpuResponse::TextMatches(matches) => matches;
     Inspect { source_name: String, format: BookFormat, book_id: Option<BookId>, cached_pdf: Option<CachedPdfReader>, declared_pdf: Option<BookRecord> } => InspectedBook, CpuResponse::Inspection(inspection) => inspection;
-    Thumbnail { extension: String } => Option<ThumbnailBytes>, CpuResponse::Thumbnail(versions) => versions;
+    Thumbnail { format: BookFormat } => Option<ThumbnailBytes>, CpuResponse::Thumbnail(versions) => versions;
 }
 
 /// Execution host. Native hosts run work on the blocking executor; browser
@@ -124,9 +124,6 @@ book_operations! {
 pub trait CpuHost: Send + Sync + 'static {
     fn book(&self, task: BookTask, reader: BoxedCpuReader) -> BoxedBackendFuture<'_, Result<CpuResponse, CpuError>>;
     fn request(&self, request: CpuRequest) -> BoxedBackendFuture<'_, Result<CpuResponse, CpuError>>;
-    fn generate_thumbnail(&self, extension: String, reader: BoxedCpuReader) -> BoxedBackendFuture<'_, Result<Option<ThumbnailBytes>, CpuError>> {
-        Box::pin(async move { Thumbnail::decode(self.book(BookTask::Thumbnail { extension }, reader).await?) })
-    }
 }
 
 pub async fn submit<O: Operation>(host: &dyn CpuHost, operation: O) -> Result<O::Reply, CpuError> {
@@ -139,4 +136,8 @@ pub async fn submit_book<B: BookOperation>(host: &dyn CpuHost, operation: B, rea
 
 pub async fn cover(host: &dyn CpuHost, bytes: Vec<u8>) -> Result<ThumbnailBytes, CpuError> {
     submit(host, Cover { bytes }).await
+}
+
+pub async fn generate_thumbnail(host: &dyn CpuHost, format: BookFormat, reader: BoxedCpuReader) -> Result<Option<ThumbnailBytes>, CpuError> {
+    submit_book(host, Thumbnail { format }, reader).await
 }

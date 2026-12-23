@@ -139,6 +139,8 @@ actions!(
         IncreaseUiFontSize,
         PreviousDestination,
         NextDestination,
+        NextHomeShelf,
+        PreviousHomeShelf,
         OpenLibrarySwitcher,
         UndoLibraryAction,
         SelectLoadedItems,
@@ -161,6 +163,8 @@ pub(crate) enum NavigationKey {
 
 const BOOK_CLIPBOARD_KEY_CONTEXT: &str = "BrowseClipboard && !Input && !PopupMenu && !Dialog";
 const NAVIGATION_KEY_CONTEXT: &str = "NavigationKeys && !Input && !PopupMenu";
+// On Home, Tab only switches shelves instead of moving focus.
+const HOME_SHELF_KEY_CONTEXT: &str = "HomePage && !Input && !PopupMenu";
 // A focused item activates on its own key-up click.
 const ACTIVATION_KEY_CONTEXT: &str = "NavigationKeys && !Input && !PopupMenu && !BrowseItem";
 
@@ -187,6 +191,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("pageup", NavigationKey::PreviousPage, Some(NAVIGATION_KEY_CONTEXT)),
         KeyBinding::new("pagedown", NavigationKey::NextPage, Some(NAVIGATION_KEY_CONTEXT)),
         KeyBinding::new("enter", NavigationKey::Activate, Some(ACTIVATION_KEY_CONTEXT)),
+        KeyBinding::new("tab", NextHomeShelf, Some(HOME_SHELF_KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", PreviousHomeShelf, Some(HOME_SHELF_KEY_CONTEXT)),
         #[cfg(not(target_os = "android"))]
         KeyBinding::new("back", DismissSettings, Some("Browser")),
     ]);

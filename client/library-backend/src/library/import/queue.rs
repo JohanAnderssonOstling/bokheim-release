@@ -84,8 +84,12 @@ impl LibraryHandle {
     pub fn submit_catalog_import(&self, parent: DirId, book: BookCardRow) -> ImportOperation {
         let library = self.clone();
         self.start_import(book.title, Some((book.source.key(), parent)), async move {
-            let book = library.import_book_source(parent, book.source, import_progress()).await?;
+            let source = book.source;
+            let book = library.import_book_source(parent, source, import_progress()).await?;
             imported_book(book, false);
+            if let Err(error) = library_catalog::remote::remember_import(*library.id(), source.key(), book).await {
+                return Ok(ImportReport { warnings: vec![format!("Book imported; catalog association could not be saved: {error}")], ..Default::default() });
+            }
             Ok(ImportReport::default())
         })
     }
@@ -132,7 +136,6 @@ impl LibraryHandle {
     pub fn catalog_book_held(&self, source: BookSource) -> bool {
         match source {
             BookSource::Library { .. } => true,
-            BookSource::ExternalCatalog { downloadable: false, .. } => false,
             _ => self.owner.resources.events.catalog_book_held(source.key()),
         }
     }

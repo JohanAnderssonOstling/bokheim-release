@@ -28,35 +28,8 @@ use gpui::{App, Global};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReaderFontRole {
-    Serif,
-    SansSerif,
-    Monospace,
+    Book,
     Cjk,
-}
-
-impl ReaderFontRole {
-    pub(crate) const ALL: [Self; 3] = [Self::Serif, Self::SansSerif, Self::Monospace];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Serif => text!(common::serif),
-            Self::SansSerif => text!(common::sans_serif),
-            Self::Monospace => text!(reader::monospace),
-            Self::Cjk => text!(reader::cjk),
-        }
-    }
-
-    fn generic(self) -> &'static str {
-        match self {
-            Self::Serif => "serif",
-            Self::SansSerif | Self::Cjk => "sans-serif",
-            Self::Monospace => "monospace",
-        }
-    }
-
-    pub(crate) fn index(self) -> usize {
-        self as usize
-    }
 }
 
 /// Device-local typeface choice applied only to CJK text.
@@ -70,16 +43,21 @@ pub enum CjkFontChoice {
 
 /// Which sidebar panel a reader last had open. TTS is not a panel: it plays
 /// in a dock under the page.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SidebarTab {
-    #[default]
+    List(ListTab),
+    Description,
+    #[serde(other)]
+    Settings,
+}
+
+/// A sidebar panel showing a filterable hierarchy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ListTab {
     Contents,
     Notes,
     Search,
     Bookmarks,
-    Description,
-    #[serde(other)]
-    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -103,9 +81,7 @@ pub struct ReaderPreferences {
     pub sidebar_open: bool,
     /// Installed font names belong to this device and are not synchronized.
     pub system_font_family: Option<String>,
-    pub system_sans_serif_font_family: Option<String>,
-    pub system_monospace_font_family: Option<String>,
-    /// Whether to use this device's selected custom fonts.
+    /// Whether to use this device's selected custom book font.
     pub custom_fonts_enabled: bool,
     pub cjk_font_choice: CjkFontChoice,
     pub system_cjk_font_family: Option<String>,
@@ -131,12 +107,10 @@ impl Default for ReaderPreferences {
             pdf_reading_ruler_last_style: default_reading_ruler_style(),
             pdf_reading_ruler_lines: default_reading_ruler_lines(),
             toc_width: 300.0,
-            active_sidebar_tab: SidebarTab::default(),
+            active_sidebar_tab: SidebarTab::List(ListTab::Contents),
             chrome_hidden: false,
             sidebar_open: default_sidebar_open(),
             system_font_family: None,
-            system_sans_serif_font_family: None,
-            system_monospace_font_family: None,
             custom_fonts_enabled: false,
             cjk_font_choice: CjkFontChoice::default(),
             system_cjk_font_family: None,
@@ -180,18 +154,14 @@ impl ReaderPreferences {
 
     pub(crate) fn custom_font_family(&self, role: ReaderFontRole) -> Option<&str> {
         match role {
-            ReaderFontRole::Serif => self.system_font_family.as_deref(),
-            ReaderFontRole::SansSerif => self.system_sans_serif_font_family.as_deref(),
-            ReaderFontRole::Monospace => self.system_monospace_font_family.as_deref(),
+            ReaderFontRole::Book => self.system_font_family.as_deref(),
             ReaderFontRole::Cjk => self.system_cjk_font_family.as_deref(),
         }
     }
 
     pub(crate) fn set_custom_font_family(&mut self, role: ReaderFontRole, family: String) {
         match role {
-            ReaderFontRole::Serif => self.system_font_family = Some(family),
-            ReaderFontRole::SansSerif => self.system_sans_serif_font_family = Some(family),
-            ReaderFontRole::Monospace => self.system_monospace_font_family = Some(family),
+            ReaderFontRole::Book => self.system_font_family = Some(family),
             ReaderFontRole::Cjk => {
                 self.system_cjk_font_family = Some(family);
                 self.cjk_font_choice = CjkFontChoice::Custom;
@@ -201,11 +171,11 @@ impl ReaderPreferences {
         self.custom_fonts_enabled = true;
     }
 
-    fn custom_font_override(&self, role: ReaderFontRole) -> Option<String> {
+    fn custom_font_override(&self) -> Option<String> {
         if !self.custom_fonts_enabled {
             return None;
         }
-        self.custom_font_family(role).map(|family| format!("\"{}\", {}", family.replace('\\', "\\\\").replace('"', "\\\""), role.generic()))
+        self.custom_font_family(ReaderFontRole::Book).map(|family| format!("\"{}\"", family.replace('\\', "\\\\").replace('"', "\\\"")))
     }
 
     /// Applies the portion of reader state synchronized by the backend while
@@ -250,7 +220,7 @@ impl ReaderPreferences {
             ReaderFontFamily::Serif => Some("NV Garamond, serif".to_owned()),
             ReaderFontFamily::SansSerif => Some("Raleway, sans-serif".to_owned()),
         };
-        let family = if self.custom_fonts_enabled { None } else { family };
+        let family = if self.custom_fonts_enabled { self.custom_font_override() } else { family };
         let alignment = match self.synchronized.text_alignment() {
             ReaderTextAlignment::Publisher => None,
             ReaderTextAlignment::Start => Some(TextAlign::Left),
@@ -270,9 +240,9 @@ impl ReaderPreferences {
             font_family: family,
             cjk_font_family: None,
             cjk_font_fallback: None,
-            serif_font_family: self.custom_font_override(ReaderFontRole::Serif),
-            sans_serif_font_family: self.custom_font_override(ReaderFontRole::SansSerif),
-            monospace_font_family: self.custom_font_override(ReaderFontRole::Monospace),
+            serif_font_family: None,
+            sans_serif_font_family: None,
+            monospace_font_family: None,
             text_align: alignment,
             line_height: self.synchronized.override_line_height().then_some(self.synchronized.line_height()),
             paragraph_spacing_em: self.synchronized.override_paragraph_spacing().then_some(self.synchronized.paragraph_spacing_em()),
@@ -603,7 +573,7 @@ mod tests {
     #[test]
     fn cjk_profile_is_local_and_independent_of_latin_fonts() {
         let mut preferences = ReaderPreferences::default();
-        preferences.set_custom_font_family(ReaderFontRole::Serif, "NV Garamond".into());
+        preferences.set_custom_font_family(ReaderFontRole::Book, "NV Garamond".into());
         let latin = preferences.style_overrides_for_book(None, None, 0);
         let book = preferences.style_overrides_for_book(Some("あ漢"), None, 0);
         assert_eq!(book.font_family, latin.font_family);
@@ -647,32 +617,17 @@ mod tests {
         preferences.custom_fonts_enabled = true;
         assert!(preferences.custom_fonts_enabled);
         assert_eq!(preferences.style_overrides(None, 0).font_family, None);
-        preferences.set_custom_font_family(ReaderFontRole::SansSerif, "Noto Serif".into());
+        preferences.set_custom_font_family(ReaderFontRole::Book, "Noto Serif".into());
         preferences.custom_fonts_enabled = false;
         preferences.apply_preference(ReaderPreferencePatch::FontFamily(ReaderFontFamily::Serif));
         let overrides = preferences.style_overrides(None, 0);
         assert_eq!(overrides.font_family.as_deref(), Some("NV Garamond, serif"));
         assert_eq!(overrides.sans_serif_font_family, None);
         preferences.custom_fonts_enabled = true;
-        assert_eq!(preferences.style_overrides(None, 0).sans_serif_font_family.as_deref(), Some("\"Noto Serif\", sans-serif"));
+        assert_eq!(preferences.style_overrides(None, 0).font_family.as_deref(), Some("\"Noto Serif\""));
         let restored: ReaderPreferences = serde_json::from_slice(&serde_json::to_vec(&preferences).unwrap()).unwrap();
         assert!(restored.custom_fonts_enabled);
-        assert_eq!(restored.custom_font_family(ReaderFontRole::SansSerif), Some("Noto Serif"));
-    }
-
-    #[test]
-    fn all_three_custom_roles_are_independent_local_preferences() {
-        let mut preferences = ReaderPreferences::default();
-        preferences.set_custom_font_family(ReaderFontRole::Serif, "Noto Sans".into());
-        preferences.set_custom_font_family(ReaderFontRole::SansSerif, "Noto Serif".into());
-        preferences.set_custom_font_family(ReaderFontRole::Monospace, "Raleway".into());
-        assert!(ReaderPreferences::default().synchronized_patches(&preferences).is_empty());
-        let restored: ReaderPreferences = serde_json::from_value(serde_json::to_value(&preferences).unwrap()).unwrap();
-        let overrides = restored.style_overrides(None, 0);
-        assert_eq!(overrides.font_family, None);
-        assert_eq!(overrides.serif_font_family.as_deref(), Some("\"Noto Sans\", serif"));
-        assert_eq!(overrides.sans_serif_font_family.as_deref(), Some("\"Noto Serif\", sans-serif"));
-        assert_eq!(overrides.monospace_font_family.as_deref(), Some("\"Raleway\", monospace"));
+        assert_eq!(restored.custom_font_family(ReaderFontRole::Book), Some("Noto Serif"));
     }
 
     #[gpui::test]

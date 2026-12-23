@@ -16,8 +16,8 @@ pub fn annotation_source_label(title: &str, section: Option<&str>, anchor: &Anno
     label
 }
 
-/// The passage is literal text in a blockquote. Notes remain authored
-/// Markdown outside the quote; the source is the only generated link.
+/// The passage and note share a blockquote. The passage is literal text;
+/// the note keeps its Markdown and starts with a bold label.
 pub fn annotation_markdown(quote: &str, note: &str, source_label: &str, source: &ReaderLink) -> String {
     let mut out = String::new();
     let quote = quote.trim();
@@ -34,11 +34,20 @@ pub fn annotation_markdown(quote: &str, note: &str, source_label: &str, source: 
         // Continue the final quoted line when there is no note.
         out.pop();
         if has_note {
-            out.push_str("\n\n");
+            out.push_str("\n>\n");
         }
     }
     if has_note {
-        out.push_str(note);
+        for (index, line) in note.replace("\r\n", "\n").replace('\r', "\n").split('\n').enumerate() {
+            if index == 0 {
+                writeln!(out, "> **Note:** {line}").ok();
+            } else if line.is_empty() {
+                out.push_str(">\n");
+            } else {
+                writeln!(out, "> {line}").ok();
+            }
+        }
+        out.pop();
     }
     let link = format!("[{}]({})", escape(source_label), source.to_url());
     if out.is_empty() {
@@ -97,10 +106,10 @@ mod tests {
     fn literal_multiline_quotes_do_not_turn_into_links_or_formatting() {
         let link = source(AnnotationAnchor::epub_cfi("epubcfi(/6/2)"));
         let markdown = annotation_markdown("A *literal* [link](url)\r\n\r\n> next", "My note.\n\nSecond paragraph.", "Book [title]", &link);
-        assert!(markdown.starts_with("> *A \\*literal\\* \\[link\\](url)*\n>\n> *\\> next*\n\nMy note.\n\nSecond paragraph.\n\n[Book \\[title\\]](bokheim://open?"));
+        assert!(markdown.starts_with("> A \\*literal\\* \\[link\\](url)\n>\n> \\> next\n>\n> **Note:** My note.\n>\n> Second paragraph. ([Book \\[title\\]](bokheim://open?"));
         assert_eq!(markdown.matches("bokheim://").count(), 1);
         let selection = annotation_markdown("Selected text", "", "Book", &link);
-        assert!(selection.starts_with("> *Selected text*\n\n[Book]"));
-        assert!(annotation_markdown("", "Note only", "Book", &link).starts_with("Note only\n\n[Book]"));
+        assert!(selection.starts_with("> Selected text ([Book]"));
+        assert!(annotation_markdown("", "Note only", "Book", &link).starts_with("> **Note:** Note only ([Book]"));
     }
 }

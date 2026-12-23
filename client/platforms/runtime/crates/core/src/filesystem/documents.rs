@@ -1,5 +1,4 @@
 use serde_json::{Value, json};
-use crate::profiling::StartupStage;
 use std::ffi::OsString;
 pub use std::fs::{File, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -197,8 +196,7 @@ pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 }
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     let mut text = String::new();
-    let mut file = StartupStage::measure("filesystem text descriptor open", || open(path))?;
-    StartupStage::measure("filesystem text bytes read", || file.read_to_string(&mut text))?;
+    open(path)?.read_to_string(&mut text)?;
     Ok(text)
 }
 pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {

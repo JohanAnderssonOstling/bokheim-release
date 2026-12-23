@@ -1,4 +1,5 @@
 -- Current device-local indexes, scanner clocks and directory intents.
+CREATE TABLE collection_inspection_pending(content_hash BLOB PRIMARY KEY REFERENCES book(content_hash) ON DELETE CASCADE) STRICT, WITHOUT ROWID;
 CREATE INDEX idx_local_content_alias_book ON local_content_alias(book_id);
 CREATE INDEX idx_local_file_content_directory ON local_file_content(dir_id);
 CREATE INDEX idx_author_name_key_identity ON author_name_key(author_identity_id);

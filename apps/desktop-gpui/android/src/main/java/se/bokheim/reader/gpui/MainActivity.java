@@ -62,6 +62,10 @@ public final class MainActivity extends GameActivity {
         return TaxonomyAssets.prepare(context).getAbsolutePath();
     }
 
+    public static String speechDownloadDirectory(android.content.Context context) {
+        return new java.io.File(context.getNoBackupFilesDir(), "tts/downloads").getAbsolutePath();
+    }
+
     // Called on the Rust speech worker; waits for startup extraction if still running.
     public static String speechModelDirectory(android.content.Context context, String voice) throws IOException {
         return SpeechAssets.prepare(context, voice).getAbsolutePath();

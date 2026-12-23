@@ -2,12 +2,12 @@
 //! stored in the app's data directory and queried through its SQLite browse projection.
 //! Unlike application and taxonomy updates it needs no approval or restart: a
 //! newer snapshot replaces source and browse rows together, then notifies its host.
-use super::{COVER_CACHE_MAX_BYTES, configure_cover_cache};
+use super::configure_cover_cache;
 use crate::CatalogError;
 use client_platform_runtime::executor::{self, BackendSend, run_blocking};
 #[cfg(target_arch = "wasm32")]
 use client_platform_web::reserve_database_capacity;
-use library_database::catalog::FORMAT_VERSION;
+use library_database::catalog::supported_format;
 use std::path::{Path, PathBuf};
 use update_client::DiscoveryConfig;
 
@@ -22,11 +22,10 @@ pub fn start(app_data_dir: &Path, changed: impl Fn() + BackendSend + 'static) {
     #[cfg(target_arch = "wasm32")]
     let local: Option<PathBuf> = None;
     let path = local.clone().unwrap_or_else(|| app_data_dir.join("catalog.sqlite3"));
+    super::remote::configure(app_data_dir.join("remote-catalogs.json"));
     let cover_cache = app_data_dir.join("catalog-covers-v2");
     executor::spawn_detached(async move {
-        if let Err(error) = configure_cover_cache(&cover_cache, COVER_CACHE_MAX_BYTES).await {
-            log::warn!("Catalog cover disk cache is unavailable: {error}");
-        }
+        configure_cover_cache(&cover_cache).await;
         let stored_path = path.clone();
         let installed = run_blocking(move || activate_stored(&stored_path)).await.and_then(|result| result).unwrap_or_else(|error| {
             log::warn!("Stored catalog is unreadable; fetching it again: {error}");
@@ -61,7 +60,7 @@ async fn refresh(path: PathBuf, installed: u64) -> Result<bool, CatalogError> {
     let config = DiscoveryConfig::bundled()?;
     let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH)?.as_secs();
     let manifest = update_client::fetch::discover(&config, now, 0).await?;
-    let Some(release) = manifest.manifest().catalog.as_ref().filter(|release| release.release_id > installed && release.format_version == FORMAT_VERSION) else {
+    let Some(release) = manifest.manifest().catalog.as_ref().filter(|release| release.release_id > installed && supported_format(release.format_version)) else {
         return Ok(false);
     };
     let image = update_client::fetch::download(&release.artifact).await?;

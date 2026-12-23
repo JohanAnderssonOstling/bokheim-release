@@ -4,7 +4,7 @@ use crate::executor::BackendFuture;
 use crate::library::LibraryHandle;
 use crate::{BookId, LibraryBrowseData};
 use library_database::DatabaseError;
-use library_model::{BookCardRow, BookDetail, BookSource, BrowseHierarchy, LibraryBrowseQuery, LibraryFolderDestination, LibraryLanguageCount};
+use library_model::{BookCardRow, BookDetail, BookSource, BrowseHierarchy, BrowseLocation, LibraryBrowseQuery, LibraryFolderDestination, LibraryLanguageCount};
 
 pub(super) mod text_search;
 
@@ -19,11 +19,13 @@ impl LibraryHandle {
 
     /// Library files that could not be imported, by path.
     pub async fn failed_files(&self) -> Result<Vec<crate::FailedFile>, DatabaseError> {
-        self.database().query(|database| {
-            let mut files = database.failed_files()?.into_values().collect::<Vec<_>>();
-            files.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
-            Ok(files)
-        }).await
+        self.database()
+            .query(|database| {
+                let mut files = database.failed_files()?.into_values().collect::<Vec<_>>();
+                files.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+                Ok(files)
+            })
+            .await
     }
 
     pub async fn book_count(&self) -> Result<usize, DatabaseError> {
@@ -40,6 +42,9 @@ impl LibraryHandle {
 
     /// Server-only books cannot open while signed out, so only local books are shown.
     pub async fn browse(&self, query: LibraryBrowseQuery) -> Result<LibraryBrowseData, DatabaseError> {
+        if let BrowseLocation::RemoteCatalog(location) = query.location {
+            return self.browse_remote_catalog(location).await;
+        }
         let signed_in = matches!(self.owner.resources.account.current(), Ok(Some(_)));
         self.database().query(move |database| if signed_in { database.browse(&query) } else { database.browse_local(&query) }).await
     }
@@ -50,9 +55,20 @@ impl LibraryHandle {
 
     /// Submit the lookup to storage without blocking the UI.
     pub fn book_source_detail(&self, source: BookSource) -> impl BackendFuture<Result<BookDetail, DatabaseError>> + use<> {
-        self.database().query(move |database| match source {
-            BookSource::Library { book_id } | BookSource::Catalog { book_id } => database.browse_book_detail(&book_id),
-            BookSource::ExternalCatalog { entry, .. } => database.external_catalog_detail(entry),
-        })
+        let library = self.clone();
+        async move {
+            if let BookSource::ExternalCatalog { entry, .. } = source {
+                if let Some(book) = crate::executor::with_io_context(library_catalog::remote::book(entry)).await? {
+                    return Ok(book.detail());
+                }
+            }
+            library
+                .database()
+                .query(move |database| match source {
+                    BookSource::Library { book_id } | BookSource::Catalog { book_id } => database.browse_book_detail(&book_id),
+                    BookSource::ExternalCatalog { entry, .. } => database.external_catalog_detail(entry),
+                })
+                .await
+        }
     }
 }

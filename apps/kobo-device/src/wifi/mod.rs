@@ -693,10 +693,8 @@ impl Controller {
         if network.ssid.is_empty() || network.ssid.len() > 32 {
             return Err(WifiError::new(WifiFailure::InvalidNetworkName, "network name must contain 1 to 32 bytes"));
         }
-        if network.security == Security::Unsupported {
-            return Err(WifiError::new(WifiFailure::UnsupportedSecurity, "unsupported network security mode"));
-        }
         let psk = match network.security {
+            Security::Unsupported => return Err(WifiError::new(WifiFailure::UnsupportedSecurity, "unsupported network security mode")),
             Security::Open => None,
             Security::WpaPersonal => {
                 if !(8..=63).contains(&password.len()) || !password.is_ascii() || password.bytes().any(|b| b.is_ascii_control()) {
@@ -706,7 +704,6 @@ impl Controller {
                 pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password.as_bytes(), &network.ssid, 4096, &mut derived);
                 Some(hex(&derived))
             }
-            Security::Unsupported => unreachable!(),
         };
         let control = self.control()?;
         let id: u32 = control.command("ADD_NETWORK")?.parse().map_err(|_| "Invalid network identifier from Wi-Fi service")?;

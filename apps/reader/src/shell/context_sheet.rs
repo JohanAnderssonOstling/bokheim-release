@@ -49,32 +49,25 @@ pub(crate) struct ContextActions {
 }
 
 impl ContextActions {
-    /// Measure equal-width cells from the longest action label. Narrow viewports
-    /// wrap whole cells into rows; every cell retains the same height.
-    pub(crate) fn toolbar_layout(&self, window: &Window, cx: &App) -> (Size<Pixels>, u16) {
-        let count = self.sections.iter().map(Vec::len).sum::<usize>().max(1);
-        let widest = self.sections.iter().flatten().map(|action| components::interface_label_width(action.label, components::TEXT_SM, window, cx)).fold(px(0.0), Pixels::max);
-        let cell_width = widest + px(2.0 * components::SPACE_SM + 2.0);
-        let available = (window.safe_viewport_bounds().size.width - px(16.0)).max(px(1.0));
-        let columns = (((available - px(2.0)).max(px(1.0)) / cell_width).floor().max(1.0) as usize).min(count);
-        let rows = count.div_ceil(columns);
-        let cell_height = window.rem_size() * 2.5 + px(3.0 * components::SPACE_XS + 2.0);
-        (size((cell_width * columns as f32 + px(2.0)).min(available), cell_height * rows as f32 + px(2.0)), columns as u16)
+    /// One row where each cell fits its label, plus the 1 px border on each side.
+    pub(crate) fn toolbar_layout(&self, window: &Window, cx: &App) -> (Size<Pixels>, Vec<Pixels>) {
+        let widths = self.sections.iter().flatten().map(|action| components::reader_selection_action_width(action.label, window, cx)).collect::<Vec<_>>();
+        let width = widths.iter().fold(px(2.0), |total, width| total + *width);
+        (size(width, components::reader_selection_action_height(window) + px(2.0)), widths)
     }
 
     pub(crate) fn toolbar(&self, bounds: Bounds<Pixels>, theme: components::BrowserTheme, target: &Entity<ReaderView>, window: &Window, cx: &App) -> AnyElement {
-        let (_, columns) = self.toolbar_layout(window, cx);
-        let rows = self.sections.iter().map(Vec::len).sum::<usize>().max(1).div_ceil(columns as usize);
-        let cell_height = (bounds.size.height - px(2.0)) / rows as f32;
-        let mut toolbar = components::reader_selection_toolbar(bounds.size, columns, theme);
-        for (index, action) in self.sections.iter().flatten().enumerate() {
+        let (_, widths) = self.toolbar_layout(window, cx);
+        let cell_height = (bounds.size.height - px(2.0)).max(px(0.0));
+        let mut toolbar = components::reader_selection_toolbar(bounds.size, theme);
+        for (index, (action, width)) in self.sections.iter().flatten().zip(widths).enumerate() {
             let command = action.command.clone();
-            toolbar = toolbar.child(components::reader_selection_action(("reader-selection-action", index), action.label, action.icon).h(cell_height).on_click(window.listener_for(target, move |reader, _, window, cx| {
+            toolbar = toolbar.child(components::reader_selection_action(("reader-selection-action", index), action.label, action.icon).w(width).h(cell_height).on_click(window.listener_for(target, move |reader, _, window, cx| {
                 cx.stop_propagation();
                 reader.run_context_action(command.clone(), window, cx);
             })));
         }
-        deferred(anchored().position(bounds.origin).child(toolbar)).with_priority(3).into_any_element()
+        deferred(anchored().position(bounds.origin).child(toolbar)).with_priority(if components::uses_mobile_reader_controls(window) { 3 } else { 1 }).into_any_element()
     }
 
     pub(crate) fn add_section(&mut self, actions: Vec<ContextAction>) {

@@ -1,6 +1,6 @@
 //! Library discovery, queued changes, and account access policy.
 use super::LibraryService;
-use crate::account::{ServerBookStorageUsage, ServerLibraryStorageUsage};
+use crate::account::{CloudStorage, ServerLibraryStorageUsage};
 use crate::executor::{self, BackendFuture};
 use crate::{LibraryHandle, LibraryId, LibrarySyncState, LibrarySyncStatus, ManagementError};
 use account_client::{AuthError, PendingSessionChange, Session, SessionChange};
@@ -20,9 +20,7 @@ pub struct LibraryListState {
 
 pub(crate) struct RemoteAccountDetails {
     pub(crate) state: LibraryListState,
-    pub(crate) storage_usage: account_contract::StorageUsage,
-    pub(crate) server_storage_usage: Vec<ServerLibraryStorageUsage>,
-    pub(crate) server_book_storage_usage: Option<Vec<ServerBookStorageUsage>>,
+    pub(crate) cloud: CloudStorage,
 }
 
 impl LibraryService {
@@ -93,30 +91,7 @@ impl LibraryService {
     /// Read settings details without applying remote state or opening libraries.
     pub(crate) async fn read_remote_account_details(self: &Arc<Self>) -> Result<RemoteAccountDetails, ManagementError> {
         let expected_account = self.account_identity().await?;
-        let (snapshot, book_storage) = tokio::try_join!(
-            async {
-                let started = web_time::Instant::now();
-                let result = self.config.account.request(|session| Box::pin(async move { account_client::account_snapshot(&session).await })).await.map_err(ManagementError::from);
-                log::debug!("account snapshot request took {:?}", started.elapsed());
-                result
-            },
-            async {
-                let result = self
-                    .config
-                    .account
-                    .request(|session| {
-                        let authorized = expected_account.as_deref() == Some(session.identity().as_str());
-                        Box::pin(async move {
-                            if !authorized {
-                                return Err(account_client::AuthError::SignInRequired("the account changed while loading book storage"));
-                            }
-                            account_client::book_storage_usage(&session).await
-                        })
-                    })
-                    .await;
-                result.map_err(ManagementError::from)
-            },
-        )?;
+        let snapshot = self.config.account.request(|session| Box::pin(async move { account_client::account_snapshot(&session).await })).await.map_err(ManagementError::from)?;
         let session = self.require_account().await?;
         let libraries = snapshot.libraries;
         let remote_ids = libraries.iter().map(|library| library.library_id).collect::<HashSet<_>>();
@@ -130,10 +105,9 @@ impl LibraryService {
             })
             .collect::<Vec<_>>();
         library_storage_usage.sort_by(|a, b| b.used_bytes.cmp(&a.used_bytes).then_with(|| a.library_name.to_lowercase().cmp(&b.library_name.to_lowercase())).then_with(|| a.library_id.cmp(&b.library_id)));
-        let storage_usage = snapshot.storage;
-        let server_book_storage_usage = Some(self.resolve_server_book_storage(book_storage).await?);
         self.check_account_identity(&expected_account).await?;
-        Ok(RemoteAccountDetails { state: self.library_list_state(Some(&session), Some(&remote_ids)).await?, storage_usage, server_storage_usage: library_storage_usage, server_book_storage_usage })
+        let cloud = CloudStorage { usage: snapshot.storage, libraries: library_storage_usage };
+        Ok(RemoteAccountDetails { state: self.library_list_state(Some(&session), Some(&remote_ids)).await?, cloud })
     }
 
     /// Account maintenance owns applying remote library discovery and policy.
@@ -161,32 +135,6 @@ impl LibraryService {
         self.check_account_identity(&account).await?;
         self.send_library_list_changed();
         Ok(())
-    }
-
-    pub async fn resolve_server_book_storage(self: &Arc<Self>, books: Vec<account_contract::BookStorageUsage>) -> Result<Vec<ServerBookStorageUsage>, ManagementError> {
-        let hashes = books.iter().map(|book| book.book_id).collect::<Vec<_>>();
-        let mut titles = std::collections::HashMap::new();
-        if !hashes.is_empty() {
-            for entry in self.list().await? {
-                let Some(library) = self.try_handle(entry.library_id()) else { continue };
-                match library.book_storage_titles(hashes.clone()).await {
-                    Ok(reply) => {
-                        for (hash, title) in reply {
-                            if !title.trim().is_empty() {
-                                titles.entry(hash).or_insert(title);
-                            }
-                        }
-                    }
-                    Err(error) => log::debug!("book titles unavailable for {}: {error}", entry.library_id()),
-                }
-                if titles.len() == hashes.len() {
-                    break;
-                }
-            }
-        }
-        let mut books = books.into_iter().map(|book| ServerBookStorageUsage { book_id: book.book_id, title: titles.remove(&book.book_id).unwrap_or_else(|| "Title unavailable".into()), used_bytes: book.used_bytes }).collect::<Vec<_>>();
-        books.sort_by(|a, b| b.used_bytes.cmp(&a.used_bytes).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())).then_with(|| a.book_id.cmp(&b.book_id)));
-        Ok(books)
     }
 
     pub(super) async fn publish_library_deletion(self: &Arc<Self>, id: LibraryId) -> Result<(), ManagementError> {
@@ -338,7 +286,6 @@ impl LibraryService {
 
     pub async fn library_list_state(self: &Arc<Self>, session: Option<&account_client::Session>, remote: Option<&HashSet<LibraryId>>) -> Result<LibraryListState, ManagementError> {
         let libraries = self.list().await?;
-        let started = web_time::Instant::now();
         let account = session.map(Session::identity);
         let ids = libraries.iter().map(|library| *library.library_id()).collect::<Vec<_>>();
         let configurations = self.config.registry.access(move |registry| ids.into_iter().map(|id| Ok((id, registry.configuration(&id)?))).collect::<library_registry::RegistryResult<Vec<_>>>()).await?;
@@ -347,7 +294,6 @@ impl LibraryService {
             library_sync_status(id, self.try_handle(&id), configuration, account.as_deref(), remote_present)
         });
         let sync_statuses = stream::iter(requests).buffered(4).collect().await;
-        log::debug!("account library statuses took {:?}", started.elapsed());
         Ok(LibraryListState { libraries, sync_statuses })
     }
 

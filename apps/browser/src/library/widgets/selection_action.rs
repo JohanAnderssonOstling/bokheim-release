@@ -14,6 +14,7 @@ pub(crate) struct SelectionAction {
     pub(crate) id: &'static str,
     pub(crate) kind: SelectionActionKind,
     label: &'static str,
+    tooltip: Option<&'static str>,
     icon: Icon,
     disabled: bool,
     run: Rc<dyn Fn(&mut Window, &mut App)>,
@@ -39,7 +40,7 @@ impl SelectionAction {
     }
 
     pub(crate) fn new(id: &'static str, label: &'static str, icon: impl Into<Icon>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { id, kind: SelectionActionKind::Other, label, icon: icon.into(), disabled: false, run: Rc::new(run) }
+        Self { id, kind: SelectionActionKind::Other, label, tooltip: None, icon: icon.into(), disabled: false, run: Rc::new(run) }
     }
 
     pub(crate) fn download(label: &'static str, icon: impl Into<Icon>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -60,14 +61,31 @@ impl SelectionAction {
         self
     }
 
-    pub(crate) fn command_button(&self, id: impl Into<ElementId>, primary: bool, theme: components::BrowserTheme) -> Button {
-        let button = if primary { components::primary_button(id).label(self.label).icon(self.icon.clone()) } else { components::book_overlay_command(id, self.label, self.icon.clone(), theme) };
+    /// Explains a short label on buttons; menus show the label alone.
+    pub(crate) fn with_tooltip(mut self, tooltip: &'static str) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+
+    /// `stacked` lays the icon above the label for one-row mobile commands.
+    pub(crate) fn command_button(&self, id: impl Into<ElementId>, primary: bool, stacked: bool, theme: components::BrowserTheme) -> Button {
+        let button = if primary {
+            components::primary_button(id).label(self.label).icon(self.icon.clone())
+        } else if stacked {
+            components::book_overlay_stacked_command(id, self.label, self.icon.clone(), theme)
+        } else {
+            components::book_overlay_command(id, self.label, self.icon.clone(), theme)
+        };
+        let button = match self.tooltip {
+            Some(tooltip) => button.tooltip(tooltip),
+            None => button,
+        };
         button.disabled(self.disabled)
     }
 
     pub(crate) fn button(&self, theme: components::BrowserTheme) -> Button {
         let run = self.run.clone();
-        self.command_button(SharedString::from(format!("selection-{}", self.id)), false, theme).on_click(move |_, window, cx| run(window, cx))
+        self.command_button(SharedString::from(format!("selection-{}", self.id)), false, false, theme).on_click(move |_, window, cx| run(window, cx))
     }
 
     pub(crate) fn menu_item(&self, menu: PopupMenu) -> PopupMenu {

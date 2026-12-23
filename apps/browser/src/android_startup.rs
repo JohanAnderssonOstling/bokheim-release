@@ -21,7 +21,6 @@ pub fn initial_content_ready(window: &mut Window, cx: &mut App) {
     }
     let sender = cx.remove_global::<InitialContent>().0;
     window.on_next_frame(move |_, _| {
-        log::info!("initial Android content rendered; releasing background startup");
         let _ = sender.try_send(());
     });
 }

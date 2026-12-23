@@ -18,4 +18,6 @@ pub enum NarrationVoice {
     Alba,
     George,
     Device(String),
+    /// A model from the bundled Bokheim voice catalogue.
+    Model(String),
 }

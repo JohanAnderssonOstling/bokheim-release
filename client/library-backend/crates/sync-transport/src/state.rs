@@ -41,9 +41,7 @@ pub async fn exchange_changes(
     client: &reqwest::Client, server_url: &Url, access_token: &str, library_id: LibraryId, replica_id: ReplicaId, mutations: Vec<sync_common::OpaquePublication>, cursor: SyncCursor,
 ) -> Result<SyncExchangeResponse, SyncRequestError> {
     let request = SyncExchangeRequest { library_id, replica_id, mutations, cursor };
-    let mut trace = crate::PerformanceTrace::new("exchange_http", "encode_request_response_decode");
-    log::debug!(target: "sync_performance", "trace_id={} library_id={} push_count={} cursor={:?}", trace.id(), request.library_id, request.mutations.len(), request.cursor);
-    crate::api::send_with_trace(client.post(server_url.join("api/sync/exchange")?).bearer_auth(access_token), &request, &mut trace).await
+    crate::api::send(client.post(server_url.join("api/sync/exchange")?).bearer_auth(access_token), &request).await
 }
 
 pub(crate) fn retry_after(value: &str) -> Option<Duration> {

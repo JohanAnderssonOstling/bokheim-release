@@ -97,17 +97,18 @@ pub(super) fn previews(format: BookFormat, reader: BoxedCpuReader, locations: Ve
             if prefix_phrase_matches(&connection, &text[token.clone()], &phrase)?.is_empty() {
                 continue;
             }
+            let start = text[..token.start].char_indices().rev().nth(55).map_or(0, |(index, _)| index);
+            let start = if start == 0 { 0 } else { text[start..token.start].find(char::is_whitespace).map_or(token.start, |index| start + index) };
+            let end = text[token.end..].char_indices().nth(180).map_or(text.len(), |(index, _)| token.end + index);
             let hit = &mut matches[index];
             hit.target = if part.bounds.is_empty() {
-                Some(ReaderDestination::Text(BookTextTarget { document: part.document.clone(), character_offset: span.character_offset }))
+                let highlight = text[..start].chars().count()..text[..end].chars().count();
+                Some(ReaderDestination::Text(BookTextTarget { document: part.document.clone(), highlight }))
             } else {
                 let rects = part.bounds.get(span.character_offset).copied().flatten().into_iter().collect();
                 let page = part.document.parse()?;
                 Some(ReaderDestination::Annotation(AnnotationAnchor::Pdf(PdfAnnotationAnchor::new(page, rects))))
             };
-            let start = text[..token.start].char_indices().rev().nth(55).map_or(0, |(index, _)| index);
-            let start = if start == 0 { 0 } else { text[start..token.start].find(char::is_whitespace).map_or(token.start, |index| start + index) };
-            let end = text[token.end..].char_indices().nth(180).map_or(text.len(), |(index, _)| token.end + index);
             hit.excerpt = text[start..end].split_whitespace().collect::<Vec<_>>().join(" ");
             hit.excerpt_matches = prefix_phrase_matches(&connection, &hit.excerpt, &phrase)?;
         }

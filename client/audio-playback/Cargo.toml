@@ -6,6 +6,7 @@ edition = "2024"
 [features]
 default = ["device"]
 device = ["rodio/playback"]
+kobo = ["dep:libc"]
 
 [dependencies]
 operation-failure = { path = "../../shared/operation-failure" }
@@ -13,3 +14,6 @@ operation-failure = { path = "../../shared/operation-failure" }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rodio = { version = "0.22.2", default-features = false }
 crossbeam-channel = "0.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", optional = true }

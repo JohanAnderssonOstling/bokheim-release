@@ -21,7 +21,8 @@ impl Database {
                     let encoded = storage::encode(&state.value)?;
                     changes.push((state, encoded));
                 }
-                Ok(None) => log::debug!("Skipping unknown synchronized state kind {}", change.state.value.address.kind),
+                // Kinds from newer clients are skipped.
+                Ok(None) => {}
                 Err(error) => log::warn!("Skipping invalid synchronized state kind {} at revision {}: {}", change.state.value.address.kind, change.revision.get(), error),
             }
         }

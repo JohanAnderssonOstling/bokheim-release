@@ -9,7 +9,7 @@ mod database;
 mod sync;
 mod sync_store;
 
-pub use account_contract::{BookStorageUsage, LibraryStorageUsage, StorageUsage};
+pub use account_contract::{LibraryStorageUsage, StorageUsage};
 pub use applications::AssetApplication;
 pub use billing::{ApplySubscriptionResult, BillingError, CancellationJob, PendingPlanChange, PostgresBillingService, StoredSubscription, SubscriptionChange, SubscriptionChangeRequest, SubscriptionEvent, SubscriptionSnapshot};
 pub use cleanup::CleanupResult;

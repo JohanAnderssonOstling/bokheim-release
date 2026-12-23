@@ -28,7 +28,7 @@ pub mod transfer;
 
 pub use taxonomy_update::TaxonomySnapshot;
 
-pub const LIBRARY_SCHEMA_VERSION: i64 = 99;
+pub const LIBRARY_SCHEMA_VERSION: i64 = 102;
 
 pub use client_platform_runtime::executor;
 pub use rusqlite;
@@ -104,6 +104,31 @@ impl fmt::Debug for Database {
 }
 
 impl Database {
+    /// Identify full storage without assuming that database and temporary files
+    /// use the same drive. SQLite's VFS selects the temporary file location.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn full_scan_storage_path(&self, library_root: &Path) -> Option<PathBuf> {
+        use rusqlite::ffi::{SQLITE_FCNTL_TEMPFILENAME, SQLITE_OK, sqlite3_file_control, sqlite3_free};
+        use std::{
+            ffi::{CStr, c_char},
+            ptr,
+        };
+
+        let mut filename: *mut c_char = ptr::null_mut();
+        // SAFETY: The connection is held for this call. This file control takes
+        // a char** and returns a SQLite allocation that must use sqlite3_free.
+        let result = unsafe { sqlite3_file_control(self.connection.handle(), c"main".as_ptr(), SQLITE_FCNTL_TEMPFILENAME, ptr::from_mut(&mut filename).cast()) };
+        let temporary = if filename.is_null() {
+            None
+        } else {
+            // SAFETY: A non-null result is a NUL-terminated SQLite allocation.
+            let path = unsafe { CStr::from_ptr(filename) }.to_string_lossy().into_owned();
+            unsafe { sqlite3_free(filename.cast()) };
+            (result == SQLITE_OK).then(|| PathBuf::from(path).parent().map(Path::to_path_buf)).flatten()
+        };
+        [temporary, self.path.parent().map(Path::to_path_buf), Some(library_root.to_owned())].into_iter().flatten().find(|path| fs2::available_space(path).is_ok_and(|bytes| bytes == 0))
+    }
+
     pub fn initialize_library(&self) -> Result<sync_common::ReplicaId, DatabaseError> {
         self.initialize_library_with_taxonomy(true)
     }
@@ -120,7 +145,24 @@ impl Database {
         // matching version; failed transactions roll back.
         let transaction = self.connection.unchecked_transaction()?;
         const VERSION: i64 = LIBRARY_SCHEMA_VERSION;
-        let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let mut version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version == 99 {
+            transaction.execute_batch(metadata_contract::METADATA_SCHEMA)?;
+            transaction.execute_batch(
+                "CREATE TABLE collection_inspection_pending(content_hash BLOB PRIMARY KEY REFERENCES book(content_hash) ON DELETE CASCADE) STRICT, WITHOUT ROWID;
+                INSERT INTO collection_inspection_pending SELECT content_hash FROM book WHERE deleted_at IS NULL AND format IS NOT NULL;
+                UPDATE book_transfer SET enrichment_retry_at=0;
+                UPDATE local_scan_clock SET revision=revision+1,tree_revision=tree_revision+1 WHERE singleton=1;
+                INSERT INTO local_scan_changed_book SELECT content_hash,revision FROM book CROSS JOIN local_scan_clock WHERE singleton=1 ON CONFLICT(content_hash) DO UPDATE SET revision=excluded.revision;",
+            )?;
+            transaction.pragma_update(None, "user_version", 100)?;
+            version = 100;
+        }
+        if matches!(version, 100 | 101) {
+            transaction.execute("UPDATE book_transfer SET enrichment_retry_at=0", [])?;
+            transaction.pragma_update(None, "user_version", VERSION)?;
+            version = VERSION;
+        }
         if version == VERSION {
             let replica_id = transaction.initialization_replica_id(|row| parse_uuid_column(text_column(row, 0)?, 0))?;
             transaction.commit()?;
@@ -255,22 +297,22 @@ pub(crate) mod books;
 pub mod browse;
 pub mod catalog;
 pub mod enrichment;
-mod registration;
 pub mod native;
 mod notebook;
 pub(crate) mod placements;
 mod projection;
+mod registration;
 mod stored_document;
 pub(crate) mod sync;
 pub mod sync_status;
 
 pub use assets::*;
+pub use books::inspection::{BookInspectionPlan, BookObservation, prepare_book_addition};
 pub use browse::*;
 pub use enrichment::*;
-pub use registration::*;
-pub use books::inspection::{BookObservation, BookInspectionPlan, prepare_book_addition};
 pub use native::*;
 pub use placements::*;
+pub use registration::*;
 pub use sync::*;
 
 #[cfg(test)]

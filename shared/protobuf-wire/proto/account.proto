@@ -59,11 +59,6 @@ message LibraryStorageUsage {
   uint64 used_bytes = 2;
 }
 
-message BookStorageUsage {
-  bytes book_id = 1;
-  uint64 used_bytes = 2;
-}
-
 message AccountSnapshotResponse {
   // Maximum entries: 4096.
   repeated LibraryDefinition libraries = 1;
@@ -72,22 +67,6 @@ message AccountSnapshotResponse {
   StorageUsage storage = 3;
   // Maximum entries: 4096.
   repeated LibraryStorageUsage library_storage = 4;
-}
-
-message SessionSummary {
-  string session_id = 1;
-  int64 created_at = 2;
-  int64 expires_at = 3;
-  bool current = 4;
-}
-
-message SessionRevocation {
-  bool revoked = 1;
-  bool signed_out = 2;
-}
-
-message OtherSessionsRevocationResponse {
-  uint64 revoked = 1;
 }
 
 message StoragePlan {

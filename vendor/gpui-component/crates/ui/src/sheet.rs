@@ -164,6 +164,9 @@ impl RenderOnce for Sheet {
                 window_paddings.top + window_paddings.bottom,
             );
         let top = cx.theme().sheet.margin_top;
+        // The input viewport already excludes the keyboard; system bars and
+        // cutouts still overlap the sheet's outer edges.
+        let insets = window.insets().safe_area;
         let on_close = self.on_close.clone();
 
         let base_size = window.text_style().font_size;
@@ -239,12 +242,12 @@ impl RenderOnce for Sheet {
                                 }
                             })
                             .map(|this| match self.placement {
-                                Placement::Top => this.top(top).left_0().right_0().border_b_1(),
-                                Placement::Right => this.top(top).right_0().bottom_0().border_l_1(),
+                                Placement::Top => this.top(top).left_0().right_0().border_b_1().pt(insets.top).pl(insets.left).pr(insets.right),
+                                Placement::Right => this.top(top).right_0().bottom_0().border_l_1().pt(insets.top).pr(insets.right).pb(insets.bottom),
                                 Placement::Bottom => {
-                                    this.bottom_0().left_0().right_0().border_t_1()
+                                    this.bottom_0().left_0().right_0().border_t_1().pb(insets.bottom).pl(insets.left).pr(insets.right)
                                 }
-                                Placement::Left => this.top(top).left_0().bottom_0().border_r_1(),
+                                Placement::Left => this.top(top).left_0().bottom_0().border_r_1().pt(insets.top).pl(insets.left).pb(insets.bottom),
                             })
                             .on_prepaint(move |bounds, window, cx| {
                                 if let Some(root) = window.root::<crate::Root>().flatten() {

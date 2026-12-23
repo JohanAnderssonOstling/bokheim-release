@@ -1,5 +1,5 @@
 //! Account details loaded on request while settings is open.
-use super::{AccountSnapshot, AccountStatus, Service};
+use super::{AccountSnapshot, AccountStatus, CloudStorage, Service};
 use crate::executor::BoxedBackendFuture;
 use crate::management::LocalLibraryStorageUsage;
 use crate::{LibraryId, LibrarySyncState, LibrarySyncStatus, ManagementError};
@@ -33,8 +33,19 @@ pub enum CloudStorageBlocker {
     SignInRequired,
     LibrarySizePending,
     QuotaPending,
+    QuotaUnavailable,
     PendingBooksUnknown,
     InsufficientCapacity,
+}
+
+/// The account's cloud storage as far as the overview knows it. Figures from
+/// an earlier refresh stay `Loaded` when a later one fails; the overview
+/// reports that error on its own.
+#[derive(Clone, Copy, Debug)]
+pub enum CloudStorageState<'a> {
+    Loading,
+    Failed,
+    Loaded(&'a CloudStorage),
 }
 
 /// Sync status and storage quantities interpreted from one account overview.
@@ -46,13 +57,20 @@ pub struct LibraryDetails {
 }
 
 impl AccountOverview {
+    pub fn cloud_storage(&self) -> CloudStorageState<'_> {
+        match (&self.snapshot.cloud, &self.error) {
+            (Some(cloud), _) => CloudStorageState::Loaded(cloud),
+            (None, Some(_)) => CloudStorageState::Failed,
+            (None, None) => CloudStorageState::Loading,
+        }
+    }
+
     pub fn library_details(&self, library_id: LibraryId) -> LibraryDetails {
         let unknown = if self.snapshot.account.signed_in() { LibrarySyncState::Checking } else { LibrarySyncState::LocalOnly };
         let status = self.snapshot.sync_statuses.iter().find(|status| status.library_id == library_id).cloned().unwrap_or_else(|| LibrarySyncStatus::placeholder(library_id, unknown));
         let local_bytes = self.local_storage_usage.iter().find(|usage| usage.library_id == library_id).and_then(|usage| usage.used_bytes);
-        // A supported server listing no share reports zero; an unsupported
-        // server supplies no usage information.
-        let server_bytes = self.snapshot.server_storage_usage.as_ref().map(|usage| usage.iter().find(|entry| entry.library_id == library_id).map(|entry| entry.used_bytes).unwrap_or_default());
+        // A loaded account listing no share reports zero.
+        let server_bytes = self.snapshot.cloud.as_ref().map(|cloud| cloud.libraries.iter().find(|entry| entry.library_id == library_id).map(|entry| entry.used_bytes).unwrap_or_default());
         LibraryDetails { status, local_bytes, server_bytes }
     }
 
@@ -67,13 +85,15 @@ impl AccountOverview {
         if bytes == 0 {
             return None;
         }
-        let Some(usage) = self.snapshot.storage_usage else {
-            return Some(CloudStorageBlocker::QuotaPending);
+        let cloud = match self.cloud_storage() {
+            CloudStorageState::Loading => return Some(CloudStorageBlocker::QuotaPending),
+            CloudStorageState::Failed => return Some(CloudStorageBlocker::QuotaUnavailable),
+            CloudStorageState::Loaded(cloud) => cloud,
         };
         let Some(pending) = self.snapshot.pending_cloud_bytes else {
             return Some(CloudStorageBlocker::PendingBooksUnknown);
         };
-        (bytes > usage.available_bytes().saturating_sub(pending)).then_some(CloudStorageBlocker::InsufficientCapacity)
+        (bytes > cloud.usage.available_bytes().saturating_sub(pending)).then_some(CloudStorageBlocker::InsufficientCapacity)
     }
 }
 

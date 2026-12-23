@@ -3,7 +3,7 @@
 use crate::web_storage::{FileReader, StorageError};
 use std::io::{Seek, SeekFrom};
 
-/// Owns the cursor used by one subscription.
+/// Owns the file used by one subscription without changing its cursor.
 pub struct ReaderLease {
     reader: FileReader,
 }
@@ -15,10 +15,21 @@ impl ReaderLease {
         Ok((length, Self { reader }))
     }
 
-    pub fn read_range(&mut self, offset: u64, length: usize) -> Result<Vec<u8>, StorageError> {
+    pub fn read_range(&self, offset: u64, length: usize) -> Result<Vec<u8>, StorageError> {
         if length > 256 * 1024 {
             return Err("book range exceeds limit".into());
         }
-        crate::reader::read_range(&mut self.reader, offset, length).map_err(StorageError::from)
+        let mut bytes = vec![0; length];
+        let mut filled = 0;
+        while filled < length {
+            let position = offset.checked_add(filled as u64).ok_or("book range offset overflow")?;
+            let count = self.reader.read_at(position, &mut bytes[filled..])?;
+            if count == 0 {
+                break;
+            }
+            filled += count;
+        }
+        bytes.truncate(filled);
+        Ok(bytes)
     }
 }

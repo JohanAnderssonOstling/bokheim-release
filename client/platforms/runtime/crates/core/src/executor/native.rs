@@ -43,11 +43,10 @@ pub fn spawn_detached(future: impl BackendFuture<()>) {
 
 /// Run independent synchronous work on the backend blocking pool.
 pub async fn run_blocking<T: BackendOutput>(operation: impl FnOnce() -> T + BackendSend + 'static) -> Result<T, BackendExecutorError> {
-    run_blocking_on(runtime_handle()?, Box::new(move || crate::profiling::operation(operation))).await
+    run_blocking_on(runtime_handle()?, Box::new(operation)).await
 }
 
 pub fn dispatch_storage(operation: impl FnOnce() + Send + 'static) -> Result<(), BackendExecutorError> {
-    let operation: Box<dyn FnOnce() + Send> = Box::new(move || crate::profiling::operation(operation));
     runtime_handle()?.spawn_blocking(operation);
     Ok(())
 }

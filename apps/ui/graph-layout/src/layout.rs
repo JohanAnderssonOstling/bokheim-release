@@ -82,21 +82,18 @@ impl GraphLayout {
 /// Lays out the visible tree using measured sizes in node order.
 /// The selection determines emphasis and the open path.
 /// `root_sides` assigns each root child to the right (`true`) or left (`false`),
-/// in child order. Returns an error for an invalid selection or side assignment.
-pub fn graph_layout(tree: &GraphTree, selection: usize, root_sides: &[bool], sizes: &[Size<f32>], params: &LayoutParams) -> Result<GraphLayout, &'static str> {
-    let path = tree.ancestry(selection).ok_or("Graph selection is out of bounds")?;
-    if sizes.len() != tree.parents.len() {
-        return Err("Graph sizes do not match its nodes");
-    }
-    if root_sides.len() != tree.children(0).len() {
-        return Err("Graph root sides do not match its children");
-    }
+/// in child order. The caller passes one size per node and one side per root
+/// child, with a selection inside the tree.
+pub fn graph_layout(tree: &GraphTree, selection: usize, root_sides: &[bool], sizes: &[Size<f32>], params: &LayoutParams) -> GraphLayout {
+    debug_assert_eq!(sizes.len(), tree.parents.len(), "one size per graph node");
+    debug_assert_eq!(root_sides.len(), tree.children(0).len(), "one side per root child");
+    let path = tree.ancestry(selection);
     let mut builder = Builder { tree, root_sides, sizes, params, selection, path: &path, nodes: Vec::new(), node_index: vec![None; tree.parents.len()], edges: Vec::new(), column_slots: Vec::new() };
     builder.place(0, if selection == 0 { NodeRole::SelectedRoot } else { NodeRole::Root }, None, point(0.0, 0.0), 0.0);
     builder.reserve_columns();
     builder.columns(0, 0.0, 0.0);
     let Builder { nodes, edges, node_index, .. } = builder;
-    Ok(GraphLayout { nodes, edges, path, node_index })
+    GraphLayout { nodes, edges, path, node_index }
 }
 
 struct Builder<'a> {
@@ -194,16 +191,5 @@ impl Builder<'_> {
                 self.columns(kid, direction, column_outer);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_invalid_selection_is_rejected_before_layout() {
-        let tree = GraphTree::new(vec![None]).unwrap();
-        assert!(graph_layout(&tree, 1, &[], &[Size { width: 1.0, height: 1.0 }], &LayoutParams::desktop()).is_err());
     }
 }

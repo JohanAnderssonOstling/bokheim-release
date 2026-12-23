@@ -4,7 +4,6 @@ use super::{LibraryEntry, LocalRegistry, RegistryResult, platform};
 use account_contract::LibraryId;
 #[cfg(not(target_arch = "wasm32"))]
 use client_platform_runtime::filesystem as fs;
-use client_platform_runtime::profiling::StartupStage;
 use library_files::manifest;
 use std::collections::HashSet;
 use std::io::ErrorKind;
@@ -29,8 +28,8 @@ impl LocalRegistry {
     }
 
     pub fn recover_library_root(&mut self, id: &LibraryId, library_root: &str) -> RegistryResult<(LibraryEntry, String, bool)> {
-        let entry = StartupStage::measure("root registry entry lookup", || self.entry(id))?.ok_or("library not found")?;
-        if StartupStage::measure("root pending-deletion lookup", || self.is_detached(id))? {
+        let entry = self.entry(id)?.ok_or("library not found")?;
+        if self.is_detached(id)? {
             return Err("library is pending deletion".into());
         }
         let result = self.recover_registered_root(id, entry, library_root);
@@ -44,8 +43,8 @@ impl LocalRegistry {
 
     fn recover_registered_root(&mut self, id: &LibraryId, entry: LibraryEntry, library_root: &str) -> RegistryResult<(LibraryEntry, String, bool)> {
         let root = Path::new(entry.storage_locator());
-        let manifest = StartupStage::measure("root manifest validation", || manifest::read(root))?;
-        let previous = StartupStage::measure("root saved identity lookup", || self.read_value(&identity_key(id)))?;
+        let manifest = manifest::read(root)?;
+        let previous = self.read_value(&identity_key(id))?;
         if let Some(manifest) = manifest {
             if let Some(name) = &manifest.library_name {
                 super::validate_name(name)?;
@@ -53,11 +52,11 @@ impl LocalRegistry {
             let same_storage = previous.as_deref() == Some(manifest.storage_identity.as_bytes());
             // Finish a committed move that stopped before assigning the owner.
             if manifest.library_id.is_none() && same_storage {
-                let repaired = StartupStage::measure("root manifest repair", || platform::prepare_attached_library(*id, entry.library_name(), entry.storage_locator().to_owned()))?;
+                let repaired = platform::prepare_attached_library(*id, entry.library_name(), entry.storage_locator().to_owned())?;
                 return Ok((repaired, manifest.storage_identity, self.read_value(&pending_key(id))?.is_some()));
             }
             if manifest.library_id == Some(*id) {
-                let changed = StartupStage::measure("root recovery state lookup", || self.read_value(&pending_key(id)))?.is_some() || (previous.is_some() && !same_storage);
+                let changed = self.read_value(&pending_key(id))?.is_some() || (previous.is_some() && !same_storage);
                 if changed {
                     self.write_value(&pending_key(id), b"1")?;
                 }
@@ -65,7 +64,6 @@ impl LocalRegistry {
             }
         }
 
-        let _recovery = StartupStage::new("root fallback search and repair");
         // Search the configured library parent and parents already selected by
         // this device. Never create search directories or recursively walk disks.
         let mut parents = HashSet::from([PathBuf::from(library_root)]);

@@ -6,7 +6,7 @@ use book_inspection::InspectedBook;
 use book_model::{BookDetails, BookFormat, BookRecord};
 use content_address::BookId;
 use library_database::BookRegistration;
-use library_model::{BlobKind, PublishedStagedBook, ROOT_DIR_ID};
+use library_model::{PublishedStagedBook, ROOT_DIR_ID};
 use std::fs;
 use tempfile::TempDir;
 
@@ -55,7 +55,7 @@ async fn unfinished_upload_keeps_its_file_and_queued_changes() {
 async fn uploaded_cover_does_not_allow_removing_the_only_book_copy() {
     let (root, library, hash) = local_book().await;
     let database = &library.database;
-    database.run(move |database| database.record_remote_asset(BlobKind::Thumbnail, &hash)).await.unwrap();
+    database.run(move |database| database.record_server_covers(&[hash])).await.unwrap();
 
     assert!(library.evict_local_book(hash).await.is_err());
     assert_eq!(fs::read(root.path().join("book.epub")).unwrap(), BOOK_BYTES);
@@ -66,7 +66,7 @@ async fn uploaded_cover_does_not_allow_removing_the_only_book_copy() {
 async fn server_backed_book_can_remove_its_file_and_keep_its_entry() {
     let (root, library, hash) = local_book().await;
     let database = &library.database;
-    database.run(move |database| database.record_remote_asset(BlobKind::Book, &hash)).await.unwrap();
+    database.run(move |database| database.record_remote_book(&hash)).await.unwrap();
     let path = database.run(move |database| database.book_paths(&hash)).await.unwrap().first().unwrap().clone();
 
     library.evict_local_book(hash).await.unwrap();

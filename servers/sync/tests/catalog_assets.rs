@@ -7,7 +7,7 @@ use server_asset_store::{AssetError, AssetKind, CatalogStorage, FsAssetStore};
 use server_postgres::{AssetApplication, PostgresDatabase, PostgresSyncRepository};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{io::Cursor, path::PathBuf, sync::Arc, time::Duration};
-use sync_common::api::assets::{BlobManifestEntry, BlobManifestRejectionReason, BlobManifestRequest, BlobManifestResponse};
+use sync_common::api::assets::{BlobManifestEntry, BlobManifestRejectionReason, BlobManifestRequest, BlobManifestResponse, OwnedBlob};
 use sync_common::{BookId, LibraryId};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -78,6 +78,7 @@ impl Fixture {
         self.assets.negotiate_books(user, &library, vec![BlobManifestEntry { byte_checksum: None, book_id: hash, size_bytes }]).await.unwrap()
     }
 
+
     async fn read(&self, user: &str, library: LibraryId, hash: BookId) -> Option<Vec<u8>> {
         let Some(mut asset) = self.assets.open_from(user, &library, AssetKind::Book, &hash, 0).await.unwrap() else { return None };
         let mut bytes = Vec::new();
@@ -92,43 +93,8 @@ impl Fixture {
     }
 }
 
-#[tokio::test]
-#[ignore = "requires SYNC_E2E_DATABASE_URL"]
-async fn account_book_storage_ranks_unique_owned_books_and_excludes_other_accounts() {
-    let f = Fixture::new().await;
-    let accounts = Arc::new(PostgresAccountService::new(f.database.clone(), AccountTokenKey::from_base64("WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlo=").unwrap()));
-    let user = accounts.ensure_configured_user("storage@example.com", "storage-test-password").await.unwrap();
-    let session = accounts.login("storage@example.com", "storage-test-password").await.unwrap();
-    let owner = &user.user_id;
-    let first = LibraryId::new_v4();
-    let second = LibraryId::new_v4();
-    for library in [first, second] {
-        f.sync.create_library(owner, &LibraryDefinition { library_id: library, library_name: "Storage".into() }).await.unwrap();
-    }
-    let small = hash(b"abc");
-    let large = hash(b"123456789");
-    let other = hash(b"a different account's larger book");
-    f.assets.put_book_with_checksum(owner, &first, &small, blake3::hash(b"abc").into(), 3, Box::new(Cursor::new(b"abc"))).await.unwrap();
-    f.assets.put_book_with_checksum(owner, &first, &large, blake3::hash(b"123456789").into(), 9, Box::new(Cursor::new(b"123456789"))).await.unwrap();
-    f.claim(owner, second, large, 9).await;
-    f.assets.put_book_with_checksum("bob", &f.bob, &other, blake3::hash(b"a different account's larger book").into(), 33, Box::new(Cursor::new(b"a different account's larger book"))).await.unwrap();
-
-    let ranked = f.assets.book_storage_usage(owner, 100).await.unwrap();
-    assert_eq!(ranked.iter().map(|book| (book.book_id, book.used_bytes)).collect::<Vec<_>>(), [(large, 9), (small, 3)]);
-    assert_eq!(f.assets.book_storage_usage(owner, 1).await.unwrap(), ranked[..1]);
-    assert!(f.assets.book_storage_usage("charlie", 100).await.unwrap().is_empty());
-    assert_eq!(f.assets.book_storage_usage("bob", 100).await.unwrap()[0].book_id, other);
-
-    let app = sync_server::app(f.database.clone(), accounts, sync_server::AppConfig { books: f.root.path().join("sync/books"), thumbnails: f.root.path().join("sync/thumbnails"), catalog: Some(f.catalog.clone()), ..Default::default() })
-        .await
-        .unwrap();
-    assert_eq!(app.clone().oneshot(Request::get("/api/account/storage/books").body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
-    let response = app.oneshot(Request::get("/api/account/storage/books").header(header::AUTHORIZATION, format!("Bearer {}", session.token)).header(header::ACCEPT, wire::MEDIA_TYPE).body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), wire::MAX_DECODED_RESPONSE_BYTES).await.unwrap();
-    let books: Vec<account_contract::BookStorageUsage> = wire::decode(&bytes, wire::MAX_DECODED_RESPONSE_BYTES).unwrap();
-    assert_eq!(books.iter().map(|book| book.book_id).collect::<Vec<_>>(), [large, small]);
-    f.finish().await;
+fn owned(response: &BlobManifestResponse) -> Vec<BookId> {
+    response.owned.iter().map(|owned| owned.book_id).collect()
 }
 
 #[tokio::test]
@@ -139,7 +105,7 @@ async fn catalog_claims_share_one_inode_charge_each_account_once_and_survive_unp
     assert!(f.read("alice", f.alice, hash).await.is_none(), "public availability alone is not account ownership");
     for (user, library) in [("alice", f.alice), ("alice", f.alice), ("bob", f.bob)] {
         let response = f.claim(user, library, hash, 3).await;
-        assert_eq!(response.owned, vec![hash]);
+        assert_eq!(owned(&response), vec![hash]);
         assert!(response.upload.is_empty());
         assert!(response.rejected.is_empty());
         let usage = f.assets.storage_usage(user).await.unwrap();
@@ -157,7 +123,7 @@ async fn catalog_claims_share_one_inode_charge_each_account_once_and_survive_unp
     assert_eq!(std::fs::read_dir(&f.catalog.pins).unwrap().count(), 1);
     let second = LibraryId::new_v4();
     f.sync.create_library("alice", &LibraryDefinition { library_id: second, library_name: "Second".into() }).await.unwrap();
-    assert_eq!(f.claim("alice", second, hash, 3).await.owned, vec![hash]);
+    assert_eq!(owned(&f.claim("alice", second, hash, 3).await), vec![hash]);
     assert_eq!(f.assets.storage_usage("alice").await.unwrap().used_bytes, 3);
     let breakdown = f.assets.library_storage_usage("alice").await.unwrap();
     assert_eq!(breakdown.iter().map(|library| library.used_bytes).sum::<u64>(), 3);
@@ -212,8 +178,8 @@ async fn concurrent_catalog_claims_do_not_double_charge_or_exceed_quota() {
     let b = f.publish(b"def");
     server_postgres::configure_user_storage_quota(&f.database, "alice", 5).await.unwrap();
     let (first, repeated) = timeout(Duration::from_secs(5), async { tokio::join!(f.claim("alice", f.alice, a, 3), f.claim("alice", f.alice, a, 3)) }).await.unwrap();
-    assert_eq!(first.owned, vec![a]);
-    assert_eq!(repeated.owned, vec![a]);
+    assert_eq!(owned(&first), vec![a]);
+    assert_eq!(owned(&repeated), vec![a]);
     assert_eq!(f.assets.storage_usage("alice").await.unwrap().used_bytes, 3);
     server_postgres::configure_user_storage_quota(&f.database, "bob", 5).await.unwrap();
     let (first, second) = timeout(Duration::from_secs(5), async { tokio::join!(f.claim("bob", f.bob, a, 3), f.claim("bob", f.bob, b, 3)) }).await.unwrap();
@@ -251,7 +217,7 @@ async fn private_uploads_still_require_possession_and_background_cleanup_consoli
         use std::os::unix::fs::MetadataExt;
         assert_eq!(std::fs::metadata(f.catalog.pins.join(hash.to_hex())).unwrap().ino(), std::fs::metadata(f.catalog.books.join(format!("{hash}.epub"))).unwrap().ino());
     }
-    assert_eq!(f.claim("bob", f.bob, hash, 3).await.owned, vec![hash]);
+    assert_eq!(owned(&f.claim("bob", f.bob, hash, 3).await), vec![hash]);
     f.sync.delete_library("alice", &f.alice).await.unwrap();
     f.sync.delete_library("bob", &f.bob).await.unwrap();
     assert_eq!(f.assets.collect_unused_assets().await.unwrap().books, 1);
@@ -281,7 +247,7 @@ async fn adoption_can_race_staged_uploads_without_recreating_a_duplicate() {
     .await
     .unwrap();
     f.publish(b"abc");
-    assert_eq!(f.claim("bob", f.bob, hash, 3).await.owned, vec![hash]);
+    assert_eq!(owned(&f.claim("bob", f.bob, hash, 3).await), vec![hash]);
     f.assets.collect_unused_assets().await.unwrap();
     writer.write_all(b"bc").await.unwrap();
     drop(writer);
@@ -336,7 +302,7 @@ async fn existing_http_manifest_protocol_adopts_and_serves_catalog_without_a_put
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let response: BlobManifestResponse = wire::decode(&to_bytes(response.into_body(), 64 * 1024).await.unwrap(), 64 * 1024).unwrap();
-    assert_eq!(response.owned, vec![hash]);
+    assert_eq!(owned(&response), vec![hash]);
     assert!(response.upload.is_empty());
     sync_common::api::assets::validate_blob_manifest_response(&manifest, &response).unwrap();
     let response =
@@ -361,11 +327,7 @@ async fn existing_http_manifest_protocol_adopts_and_serves_catalog_without_a_put
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let response: BlobManifestResponse = wire::decode(&to_bytes(response.into_body(), 64 * 1024).await.unwrap(), 64 * 1024).unwrap();
-    assert_eq!(response.owned, vec![logical]);
-    let response = app.clone().oneshot(Request::head(format!("/api/libraries/{library}/blobs/{logical}")).header(header::AUTHORIZATION, format!("Bearer {}", session.token)).body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["x-bokheim-content-hash"], checksum.to_hex());
-    assert_eq!(response.headers()[header::CONTENT_LENGTH], "3");
+    assert_eq!(response.owned, vec![OwnedBlob { book_id: logical, size_bytes: 3, byte_checksum: checksum }]);
     let response = app.oneshot(Request::get(format!("/api/libraries/{library}/blobs/{logical}")).header(header::AUTHORIZATION, format!("Bearer {}", session.token)).body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["x-bokheim-content-hash"], checksum.to_hex());

@@ -4,12 +4,12 @@ use std::borrow::Cow;
 
 use super::annotations::annotation_matches;
 use super::model::{ChapterGroups, RowKey, SidebarData, SidebarRow};
-use crate::settings::SidebarTab;
+use crate::settings::ListTab;
 use book_model::RecurringScope;
 use library_backend::Annotation;
 use ui_text::text;
 
-pub(crate) fn annotation_data(mut groups: ChapterGroups, annotations: &[Annotation], tab: SidebarTab, query: &str, selected: Option<&str>) -> SidebarData<'static> {
+pub(crate) fn annotation_data(mut groups: ChapterGroups, annotations: &[Annotation], tab: ListTab, query: &str, selected: Option<&str>) -> SidebarData<'static> {
     let mut items = Vec::with_capacity(annotations.len());
     let (mut book, mut library) = (Vec::new(), Vec::new());
     for (index, annotation) in annotations.iter().enumerate() {
@@ -40,7 +40,7 @@ pub(crate) fn annotation_data(mut groups: ChapterGroups, annotations: &[Annotati
         groups: Cow::Owned(groups),
         items,
         leading,
-        other_heading: Some(if tab == SidebarTab::Bookmarks { text!(reader::other_bookmarks) } else { text!(reader::other_notes) }.into()),
+        other_heading: Some(if tab == ListTab::Bookmarks { text!(reader::other_bookmarks) } else { text!(reader::other_notes) }.into()),
         selected: selected.filter(|id| annotations.iter().any(|annotation| annotation.id == *id)).map(|id| RowKey::Annotation(id.to_owned().into())),
         contents: false,
     }
@@ -83,15 +83,15 @@ mod tests {
         for id in 0..3 {
             state.set_expanded(GroupId::TocEntry(id), false);
         }
-        state.replace(&entries, annotation_data(groups.clone(), &annotations, SidebarTab::Notes, "", Some("first")));
+        state.replace(&entries, annotation_data(groups.clone(), &annotations, ListTab::Notes, "", Some("first")));
         assert!(state.expanded(GroupId::TocEntry(0)));
         assert!(state.expanded(GroupId::TocEntry(1)));
         assert!(!state.expanded(GroupId::TocEntry(2)));
         state.set_expanded(GroupId::TocEntry(0), false);
-        state.replace(&entries, annotation_data(groups.clone(), &annotations, SidebarTab::Notes, "", Some("first")));
+        state.replace(&entries, annotation_data(groups.clone(), &annotations, ListTab::Notes, "", Some("first")));
         assert!(!state.expanded(GroupId::TocEntry(0)));
-        state.replace(&entries, annotation_data(groups.clone(), &annotations, SidebarTab::Notes, "", None));
-        state.replace(&entries, annotation_data(groups, &annotations, SidebarTab::Notes, "", Some("first")));
+        state.replace(&entries, annotation_data(groups.clone(), &annotations, ListTab::Notes, "", None));
+        state.replace(&entries, annotation_data(groups, &annotations, ListTab::Notes, "", Some("first")));
         assert!(state.expanded(GroupId::TocEntry(0)));
     }
 
@@ -107,16 +107,16 @@ mod tests {
         let make_tree = || ChapterGroups::new(3, [Some(2), Some(1), None]);
         let mut state = SidebarState::default();
         state.set_filter("  Café  ");
-        state.replace(&entries, annotation_data(make_tree(), &annotations, SidebarTab::Notes, &state.filter, None));
+        state.replace(&entries, annotation_data(make_tree(), &annotations, ListTab::Notes, &state.filter, None));
         assert!(matches!(&state.rows[0], SidebarRow::Group { id: GroupId::TocEntry(0), .. }));
         assert!(matches!(&state.rows[1], SidebarRow::Group { id: GroupId::TocEntry(1), .. }));
         assert!(matches!(&state.rows[2], SidebarRow::Card { index: 1, .. }));
         assert!(matches!(&state.rows[4], SidebarRow::Card { index: 2, .. }));
         state.set_filter("missing");
-        state.replace(&entries, annotation_data(make_tree(), &annotations, SidebarTab::Notes, &state.filter, None));
+        state.replace(&entries, annotation_data(make_tree(), &annotations, ListTab::Notes, &state.filter, None));
         assert!(state.rows.is_empty());
         state.set_filter("   ");
-        state.replace(&entries, annotation_data(make_tree(), &annotations, SidebarTab::Notes, &state.filter, None));
+        state.replace(&entries, annotation_data(make_tree(), &annotations, ListTab::Notes, &state.filter, None));
         assert_eq!(state.rows.iter().filter(|row| matches!(row, SidebarRow::Card { .. })).count(), 3);
     }
 
@@ -144,7 +144,7 @@ mod tests {
         }
         let entries = vec![BookTocEntry { title: "Chapter".into(), ..Default::default() }];
         let mut state = SidebarState::default();
-        state.replace(&entries, annotation_data(ChapterGroups::new(1, [Some(0); 4]), &annotations, SidebarTab::Notes, "", None));
+        state.replace(&entries, annotation_data(ChapterGroups::new(1, [Some(0); 4]), &annotations, ListTab::Notes, "", None));
         let ids = state
             .rows
             .iter()
@@ -158,7 +158,7 @@ mod tests {
         assert!(matches!(&state.rows[2], SidebarRow::Heading(title) if title == "Recurring library notes"));
         assert!(annotations.iter().skip(1).all(|annotation| annotation.toc_ordinal == Some(7)));
         state.set_filter("not in these notes");
-        state.replace(&entries, annotation_data(ChapterGroups::new(1, [Some(0); 4]), &annotations, SidebarTab::Notes, &state.filter, None));
+        state.replace(&entries, annotation_data(ChapterGroups::new(1, [Some(0); 4]), &annotations, ListTab::Notes, &state.filter, None));
         assert!(state.rows.is_empty());
     }
 }
@@ -170,7 +170,6 @@ mod bookmark_tests {
     use book_model::{AnnotationAnchor, BookTocEntry};
     use content_address::BookId;
 
-    use crate::settings::SidebarTab;
     use crate::shell::annotations::session::new_bookmark;
 
     fn bookmarks() -> Vec<Annotation> {
@@ -206,31 +205,31 @@ mod bookmark_tests {
         let second = bookmarks[1].id.as_str();
         let mut tree = SidebarState::default();
         tree.set_filter("");
-        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, SidebarTab::Bookmarks, &tree.filter, None));
+        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, ListTab::Bookmarks, &tree.filter, None));
         tree.set_expanded(GroupId::TocEntry(1), false);
         tree.set_filter("");
-        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, SidebarTab::Bookmarks, &tree.filter, None));
+        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, ListTab::Bookmarks, &tree.filter, None));
         assert_eq!(cards(&tree), vec![second]);
         tree.set_filter(" FIRST ");
-        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, SidebarTab::Bookmarks, &tree.filter, None));
+        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, ListTab::Bookmarks, &tree.filter, None));
         assert_eq!(cards(&tree), vec![first]);
         assert!(!tree.rows.iter().any(|row| matches!(row, SidebarRow::Group { id: GroupId::TocEntry(2), .. })));
         tree.set_expanded(GroupId::TocEntry(1), false);
         tree.set_filter(" FIRST ");
-        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, SidebarTab::Bookmarks, &tree.filter, None));
+        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, ListTab::Bookmarks, &tree.filter, None));
         assert!(cards(&tree).is_empty());
         tree.set_filter("");
-        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, SidebarTab::Bookmarks, &tree.filter, None));
+        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, ListTab::Bookmarks, &tree.filter, None));
         assert_eq!(cards(&tree), vec![second]);
         tree.set_filter("");
-        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, SidebarTab::Bookmarks, &tree.filter, Some(first)));
+        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, ListTab::Bookmarks, &tree.filter, Some(first)));
         assert_eq!(cards(&tree), vec![first, second]);
         tree.set_expanded(GroupId::TocEntry(1), false);
         tree.set_filter("");
-        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, SidebarTab::Bookmarks, &tree.filter, Some(first)));
+        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, ListTab::Bookmarks, &tree.filter, Some(first)));
         assert_eq!(cards(&tree), vec![second], "reselecting must respect a manual fold");
         tree.set_filter("absent");
-        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, SidebarTab::Bookmarks, &tree.filter, None));
+        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, ListTab::Bookmarks, &tree.filter, None));
         assert!(tree.rows.is_empty());
     }
 
@@ -240,16 +239,16 @@ mod bookmark_tests {
         let surviving_id = bookmarks[1].id.clone();
         let mut tree = SidebarState::default();
         tree.set_filter("");
-        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, SidebarTab::Bookmarks, &tree.filter, None));
+        tree.replace(&hierarchy(), annotation_data(ChapterGroups::new(3, [Some(1), Some(2)]), &bookmarks, ListTab::Bookmarks, &tree.filter, None));
         bookmarks.remove(0);
         let groups = ChapterGroups::new(3, [Some(2)]);
         tree.set_filter("second");
-        tree.replace(&hierarchy(), annotation_data(groups, &bookmarks, SidebarTab::Bookmarks, &tree.filter, Some(&surviving_id)));
+        tree.replace(&hierarchy(), annotation_data(groups, &bookmarks, ListTab::Bookmarks, &tree.filter, Some(&surviving_id)));
         assert_eq!(cards(&tree), vec![surviving_id.as_str()]);
         assert!(tree.rows.iter().any(|row| matches!(row, SidebarRow::Card { index: 0, .. })));
         bookmarks.clear();
         tree.set_filter("");
-        tree.replace(&hierarchy(), annotation_data(ChapterGroups::default(), &bookmarks, SidebarTab::Bookmarks, "", None));
+        tree.replace(&hierarchy(), annotation_data(ChapterGroups::default(), &bookmarks, ListTab::Bookmarks, "", None));
         assert!(tree.rows.is_empty());
     }
 }

@@ -9,8 +9,8 @@ use crate::management::LibraryService;
 pub use account_client::AccountStatus;
 pub use client::{AccountUpdates, Client, OverviewUpdates};
 use library_services::account::LibraryAccount;
-pub use model::{AccountSnapshot, ServerBookStorageUsage, ServerLibraryStorageUsage};
-pub use overview::{AccountOperation, AccountOverview, CloudStorageBlocker, LibraryDetails};
+pub use model::{AccountSnapshot, CloudStorage, ServerLibraryStorageUsage};
+pub use overview::{AccountOperation, AccountOverview, CloudStorageBlocker, CloudStorageState, LibraryDetails};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -59,10 +59,8 @@ impl Service {
         if let Some(session) = session {
             // Revoke only the captured session without delaying a subsequent login.
             executor::spawn_detached(async move {
-                match timeout(Duration::from_secs(8), account_client::logout(&session)).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => log::warn!("Failed to notify server about logout: {error}"),
-                    Err(_) => log::warn!("Server logout notification timed out"),
+                if let Ok(Err(error)) = timeout(Duration::from_secs(8), account_client::logout(&session)).await {
+                    log::warn!("Failed to notify server about logout: {error}");
                 }
             });
         }
@@ -76,13 +74,13 @@ impl Service {
 
     pub async fn account_details(&self) -> Result<AccountSnapshot, ManagementError> {
         let account = self.account_status();
-        let (state, storage_usage, server_storage_usage, server_book_storage_usage) = if account.signed_in() {
+        let (state, cloud) = if account.signed_in() {
             let remote = self.libraries.read_remote_account_details().await?;
-            (remote.state, Some(remote.storage_usage), Some(remote.server_storage_usage), remote.server_book_storage_usage)
+            (remote.state, Some(remote.cloud))
         } else {
-            (self.libraries.library_list_state(None, None).await?, None, None, None)
+            (self.libraries.library_list_state(None, None).await?, None)
         };
-        Ok(AccountSnapshot { account, storage_usage, pending_cloud_bytes: None, sync_statuses: state.sync_statuses, server_storage_usage, server_book_storage_usage })
+        Ok(AccountSnapshot { account, cloud, pending_cloud_bytes: None, sync_statuses: state.sync_statuses })
     }
 }
 

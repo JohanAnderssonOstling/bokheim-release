@@ -26,7 +26,7 @@ pub fn settings_stepper(decrement: Button, value: impl IntoElement, increment: B
         .child(increment)
 }
 
-/// Presets and their custom-value stepper stay together as one control.
+/// Move the custom-value stepper below its presets when both do not fit.
 pub fn settings_custom_control(choices: impl IntoElement + Styled, stepper: impl IntoElement + Styled) -> Div {
-    crate::settings_control_row().child(choices.w_auto().flex_1().min_w_0().rounded_r_none()).child(stepper.w_auto().rounded_l_none().border_l_0())
+    crate::settings_control_row().flex_wrap().gap(px(SPACE_XS)).child(choices.w_auto().flex_auto().min_w_0().max_w_full()).child(stepper.w_auto().flex_auto().max_w_full())
 }

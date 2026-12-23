@@ -2,14 +2,13 @@
 
 use crate::filesystem::rename_entry;
 use crate::manifest::{self, Manifest};
-use client_platform_native::filesystem::parent_directory;
+use client_platform_native::filesystem::{parent_directory, persist_noclobber};
 use client_platform_runtime::executor::{run_blocking, storage_cleanup};
 #[cfg(not(target_arch = "wasm32"))]
 use client_platform_runtime::filesystem as fs;
 #[cfg(not(target_arch = "wasm32"))]
 use client_platform_runtime::filesystem::temporary;
 use client_platform_runtime::filesystem::File;
-use client_platform_runtime::profiling::ProfileSpan;
 use content_address::{hash_file, BookId, ContentHash};
 use std::io::{Error, ErrorKind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -370,7 +369,8 @@ pub(crate) async fn write_thumbnail(handle: &Handle, book: BookId, bytes: Vec<u8
         if !handle.enabled.load(Ordering::Acquire) {
             return Err(AssetStoreError::other("library storage closed while caching cover"));
         }
-        let published = if replace_existing { file.persist(&destination) } else { file.persist_noclobber(&destination) };
+        let file = file.into_temp_path();
+        let published = if replace_existing { file.persist(&destination) } else { persist_noclobber(file, &destination) };
         match published {
             Ok(_) => sync_parent(&destination),
             Err(error) if !replace_existing && error.error.kind() == ErrorKind::AlreadyExists => Ok(()),
@@ -379,17 +379,6 @@ pub(crate) async fn write_thumbnail(handle: &Handle, book: BookId, bytes: Vec<u8
     })
     .await
     .map_err(AssetStoreError::other)?
-}
-
-pub(crate) fn remove_thumbnail(handle: &Handle, book: BookId) -> Result<bool, AssetStoreError> {
-    if !handle.enabled.load(Ordering::Acquire) {
-        return Err(AssetStoreError::other("library storage is unavailable"));
-    }
-    match fs::remove_file(thumbnail_path(handle, book)) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
 }
 
 pub(crate) fn thumbnail_exists(handle: &Handle, book: BookId) -> Result<bool, AssetStoreError> {

@@ -107,7 +107,7 @@ fn main() -> Result<(), String> {
     let backend_context = BackendLaunch::initialize(AppDataLocation::native_path(data_dir)).map_err(|error| format!("failed to initialize Kobo app-data directory: {error}"))?;
     kobo_update::initialize_taxonomy(backend_context.app_data_dir()).map_err(|error| error.to_string())?;
     let libraries_dir = std::env::var_os("BOKHEIM_KOBO_LIBRARIES_DIR").map(PathBuf::from).unwrap_or_else(default_libraries_dir);
-    let backend_context = backend_context.with_library_discovery(libraries_dir.clone(), "Kobo".to_owned(), fallback_library_dir(&libraries_dir));
+    let backend_context = backend_context.with_library_discovery(libraries_dir);
     app::init_logging();
     #[cfg(target_arch = "arm")]
     if std::env::var("BOKHEIM_KOBO_BLUETOOTH_DIAGNOSTICS").as_deref() == Ok("1") {
@@ -192,10 +192,6 @@ fn input_profile(profile: &Profile) -> KoboInputProfile {
 
 fn default_data_dir() -> PathBuf {
     PathBuf::from("/mnt/onboard/.adds/bokheim")
-}
-
-fn fallback_library_dir(libraries_dir: &std::path::Path) -> PathBuf {
-    std::env::var_os("BOKHEIM_KOBO_LIBRARY_DIR").map(PathBuf::from).unwrap_or_else(|| libraries_dir.join("default"))
 }
 
 fn default_libraries_dir() -> PathBuf {

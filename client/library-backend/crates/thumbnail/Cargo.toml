@@ -4,13 +4,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[features]
-default = ["book-extractors"]
-book-memory = ["dep:book-content", "dep:resvg"]
-book-extractors = ["book-memory", "dep:mp4ameta"]
-
 [dependencies]
 thumbnail-contract = { path = "../../../../shared/thumbnail-contract" }
+book-model = { path = "../../../../shared/book-model", default-features = false }
 moxcms = { version = "0.8.1" }
 jpeg-decoder = { version = "0.3.2", default-features = false }
 log = "0.4"
@@ -19,12 +15,12 @@ pdf-range-reader = { path = "../../../pdf-range-reader" }
 audiobook-archive = { path = "../../../../shared/audiobook-archive" }
 audiobook-folder = { path = "../audiobook-folder" }
 zip.workspace = true
-book-content = { path = "../../../book-content", optional = true }
+book-content = { path = "../../../book-content" }
 fast_image_resize = { version = "5.2.0", features = ["image"] }
 image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "webp", "tiff"] }
-mp4ameta = { version = "0.13.0", optional = true }
+mp4ameta = { version = "0.13.0" }
 pdf-reader-core = { path = "../../../pdf-reader-core" }
-resvg = { version = "0.46.0", optional = true }
+resvg = { version = "0.46.0" }
 
 [lints]
 workspace = true

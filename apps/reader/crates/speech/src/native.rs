@@ -13,7 +13,7 @@ mod speech_text;
 
 #[cfg(any(target_os = "android", test))]
 use crate::MediaMetadata;
-use crate::{FIRST_CHUNK_CHARS, MAX_CHUNK_CHARS, NarrationVoice, SpeechChunk, SpeechEvent, SpeechFailure, SpeechSettings};
+use crate::{MAX_CHUNK_CHARS, NarrationVoice, SpeechChunk, SpeechEvent, SpeechFailure, SpeechSettings, next_chunk_with_language};
 use crate::{SpeechError, device::Audio as AudioChunk};
 pub use model::{Voice, load_model, load_model_with_threads, load_voice, load_voice_with_threads, model_directory, set_model_preparer, voice_directory};
 
@@ -37,6 +37,8 @@ use std::time::{Duration, Instant};
 
 const VOICE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const AUDIO_BUFFER_SECONDS: usize = 60;
+// Bound Alba's temporary inference buffers after number and unit expansion.
+const ALBA_SYNTHESIS_CHARS: usize = 160;
 
 /// The installed speech model supports English. A missing language declaration defaults to English.
 pub fn supports_languages(languages: &[String]) -> bool {
@@ -388,6 +390,12 @@ impl DesktopSpeech {
         if matches!(&next.voice, NarrationVoice::Device(id) if id.is_empty()) {
             return Err("Choose an installed local voice.".into());
         }
+        if let NarrationVoice::Model(id) = &next.voice {
+            let model = crate::find_model(id).ok_or("This voice is not in the Bokheim catalogue.")?;
+            if !crate::is_model_installed(model) {
+                return Err("Download this voice before selecting it.".into());
+            }
+        }
         next.rate = next.rate.clamp(0.5, 3.0);
         let owner = self.shared.lock(&self.shared.route);
         let mut settings = self.shared.lock(&self.client.settings);
@@ -597,6 +605,8 @@ fn worker_with<E: SpeechEngine>(commands: mpsc::Receiver<Command>, shared: Arc<S
             Some(Command::OutputFailed { generation: failed, message }) => {
                 if failed == shared.generation.load(Ordering::Acquire) {
                     shared.discard_audio();
+                    output.take();
+                    retire_at = None;
                     let _ = events.as_ref().map(|events| events.try_send(SpeechEvent::Failed { generation: failed, failure: SpeechFailure::AudioOutput, message }));
                     events = None;
                 }
@@ -680,6 +690,13 @@ fn worker_with<E: SpeechEngine>(commands: mpsc::Receiver<Command>, shared: Arc<S
                 NarrationVoice::Alba => (Some(Voice::Alba), None),
                 NarrationVoice::George => (Some(Voice::George), None),
                 NarrationVoice::Device(id) => (None, Some(id.as_str())),
+                NarrationVoice::Model(id) => {
+                    let Some(model) = crate::find_model(id) else {
+                        let _ = reader.try_send(SpeechEvent::Failed { generation, failure: SpeechFailure::VoiceUnavailable, message: "This voice is not in the Bokheim catalogue.".into() });
+                        continue;
+                    };
+                    (Some(Voice::Downloaded(model)), None)
+                }
             };
             if generation != shared.generation.load(Ordering::Acquire) {
                 continue;
@@ -687,7 +704,7 @@ fn worker_with<E: SpeechEngine>(commands: mpsc::Receiver<Command>, shared: Arc<S
             let speed = settings.rate;
             let final_chunk = item.next_cursor.is_none();
             // Let local system voices pronounce numbers/units in their own language.
-            let text = if device_voice.is_some() { Cow::Borrowed(item.text.as_str()) } else { prepare_speech_text(&item.text) };
+            let text = if device_voice.is_some() || matches!(voice, Some(Voice::Downloaded(_))) { Cow::Borrowed(item.text.as_str()) } else { prepare_speech_text(&item.text) };
             let mut config = narration_config(speed, settings.sentence_pause);
             if let Some(voice) = voice {
                 config.sid = voice.speaker_id();
@@ -721,6 +738,12 @@ fn worker_with<E: SpeechEngine>(commands: mpsc::Receiver<Command>, shared: Arc<S
             if output.is_none() {
                 match open() {
                     Ok(next) => {
+                        let owner = Arc::downgrade(&shared);
+                        next.set_error_handler(move |message| {
+                            if let Some(shared) = owner.upgrade() {
+                                let _ = shared.commands.send(Command::OutputFailed { generation: shared.generation.load(Ordering::Acquire), message });
+                            }
+                        });
                         let next = Arc::new(next);
                         let mut output_slot = shared.lock(&shared.output);
                         next.set_volume(f32::from_bits(shared.gain.load(Ordering::Acquire)));
@@ -749,9 +772,36 @@ fn worker_with<E: SpeechEngine>(commands: mpsc::Receiver<Command>, shared: Arc<S
             } else if let Some(id) = device_voice.as_deref() {
                 crate::device::synthesize(id, &text, speed, || generation != shared.generation.load(Ordering::Acquire)).and_then(|audio| if shared.lock(&stream).push(audio) { Ok(()) } else { Err("Cancelled".into()) })
             } else {
-                let target = stream.clone();
-                let current = shared.clone();
-                engine.as_ref().expect("speech model was loaded").1.generate(&text, &config, &shared, generation, move |audio| current.lock(&target).push(audio))
+                let mut remaining = text.as_ref();
+                // Slower speech creates longer waveforms for the same text.
+                let max_chars = (ALBA_SYNTHESIS_CHARS as f32 * config.speed.min(1.0)) as usize;
+                let mut result = Ok(());
+                while !remaining.trim().is_empty() {
+                    if generation != shared.generation.load(Ordering::Acquire) {
+                        result = Err("Cancelled".into());
+                        break;
+                    }
+                    let end = if matches!(voice, Some(Voice::Alba | Voice::Downloaded(_))) && remaining.chars().nth(max_chars).is_some() {
+                        next_chunk_with_language(remaining, 0, max_chars, settings.languages.first().map_or("en", String::as_str)).expect("nonempty speech text has a chunk").end
+                    } else {
+                        remaining.len()
+                    };
+                    let (segment, rest) = remaining.split_at(end);
+                    let last = rest.trim().is_empty();
+                    let target = stream.clone();
+                    let current = shared.clone();
+                    result = engine.as_ref().expect("speech model was loaded").1.generate(segment, &config, &shared, generation, move |mut audio| {
+                        // Keep the source highlight and paragraph pause attached
+                        // to the original reader chunk, across synthesis calls.
+                        audio.last &= last;
+                        current.lock(&target).push(audio)
+                    });
+                    if result.is_err() {
+                        break;
+                    }
+                    remaining = rest;
+                }
+                result
             };
             let result = result.and_then(|()| shared.lock(&stream).finish());
             if result.is_ok() && !reused {
@@ -1638,7 +1688,7 @@ mod tests {
         let (release, gate) = mpsc::channel();
         let worker = TestWorker::with_controls(1024, Duration::ZERO, VOICE_IDLE_TIMEOUT, Some(Arc::new(Mutex::new(gate))));
         let generation = worker.speech.read_items_from(3, 0, 0);
-        assert!(matches!(next_event(&worker), SpeechEvent::Requested { index: 0, cursor: 0, max_chars: FIRST_CHUNK_CHARS, .. }));
+        assert!(matches!(next_event(&worker), SpeechEvent::Requested { index: 0, cursor: 0, max_chars: MAX_CHUNK_CHARS, .. }));
         worker.speech.provide_chunk(generation, 0, 0, Some(SpeechChunk { text: "Opening sentence.".into(), marker: (0) as u64, next_cursor: Some(100) }));
         assert_eq!(receive(&worker.generated), "Opening sentence.");
         // Inference is still blocked. The reader can already extract the next
@@ -1647,7 +1697,7 @@ mod tests {
         worker.speech.provide_chunk(generation, 0, 100, Some(SpeechChunk { text: "Stale prefetched sentence.".into(), marker: (100) as u64, next_cursor: None }));
         let next = worker.speech.skip_to(2);
         release.send(()).unwrap();
-        assert!(matches!(next_event(&worker), SpeechEvent::Requested { generation, index: 2, cursor: 0, max_chars: FIRST_CHUNK_CHARS } if generation == next));
+        assert!(matches!(next_event(&worker), SpeechEvent::Requested { generation, index: 2, cursor: 0, max_chars: MAX_CHUNK_CHARS } if generation == next));
         worker.speech.provide_chunk(next, 2, 0, Some(SpeechChunk { text: "New position.".into(), marker: (200) as u64, next_cursor: None }));
         assert_eq!(receive(&worker.generated), "New position.");
         release.send(()).unwrap();

@@ -1,14 +1,12 @@
 //! Pure cover extraction and JPEG thumbnail generation for supported books.
 
-#[cfg(feature = "book-memory")]
-use book_content::{Book, BookFormat};
+use book_content::{Book, BookFormat as TextFormat};
+use book_model::BookFormat;
 use image::ImageReader;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, RgbImage};
-#[cfg(feature = "book-extractors")]
-use std::io::SeekFrom;
-use std::io::Cursor;
-use std::io::{Read, Seek};
+use std::io::{Cursor, Read, Seek, SeekFrom};
+use thumbnail_contract::{MAX_THUMBNAIL_BYTES, THUMBNAIL_WIDTH};
 
 const MAX_COVER_IMAGE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_COVER_IMAGE_PIXELS: u64 = 24_000_000;
@@ -21,21 +19,28 @@ const EPUB_FALLBACK_MAX_ASPECT_RATIO: f64 = 0.90;
 pub type ThumbnailResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 mod card;
-#[cfg(all(test, feature = "book-extractors"))]
+#[cfg(test)]
 mod format_tests;
-pub use card::{card_thumbnail_geometry, encode_card_thumbnail_at_width, CardThumbnailGeometry, CARD_MAX_HORIZONTAL_CROP, CARD_MAX_VERTICAL_STRETCH, CARD_TARGET_HEIGHT_RATIO};
 
-pub use thumbnail_contract::THUMBNAIL_WIDTH;
+/// The stored thumbnail for one encoded cover image.
+pub fn thumbnail_from_bytes(bytes: &[u8]) -> ThumbnailResult<Vec<u8>> {
+    thumbnail_from_image(&decode_cover(bytes)?)
+}
 
-/// Generate the adjusted cover once for all display sizes.
-pub fn thumbnail_from_image(image: &RgbImage) -> ThumbnailResult<Vec<u8>> {
-    encode_card_thumbnail_at_width(image, THUMBNAIL_WIDTH)
+/// Generate the adjusted cover once for all display sizes. A cover too large
+/// to synchronize is refused here, so every stored thumbnail fits the limit.
+fn thumbnail_from_image(image: &RgbImage) -> ThumbnailResult<Vec<u8>> {
+    let encoded = card::encode_card(image)?;
+    if encoded.len() as u64 > MAX_THUMBNAIL_BYTES {
+        return Err("thumbnail exceeds the byte limit".into());
+    }
+    Ok(encoded)
 }
 
 /// Returns whether an image is large enough and sufficiently cover-shaped to
-/// be preferred over another book-cover source. Providers and undeclared EPUB
-/// fallbacks use this heuristic; declared artwork can have any valid shape.
-pub fn reasonable_cover_dimensions(width: u32, height: u32) -> bool {
+/// be preferred over another book-cover source. Undeclared EPUB fallbacks use
+/// this heuristic; declared artwork can have any valid shape.
+fn reasonable_cover_dimensions(width: u32, height: u32) -> bool {
     if width < EPUB_FALLBACK_MIN_WIDTH || height < EPUB_FALLBACK_MIN_HEIGHT {
         return false;
     }
@@ -53,7 +58,7 @@ fn rgb_from_rgba(pixels: &[u8], width: u32, height: u32) -> ThumbnailResult<RgbI
     RgbImage::from_raw(width, height, rgb).ok_or_else(|| "renderer returned invalid RGB dimensions".into())
 }
 
-pub fn render_pdf_cover(reader: impl Read + Seek + Send + 'static) -> ThumbnailResult<RgbImage> {
+fn render_pdf_cover(reader: impl Read + Seek + Send + 'static) -> ThumbnailResult<RgbImage> {
     let rendered = pdf_reader_core::render_first_page_image_from_reader(reader, THUMBNAIL_WIDTH as u16)?;
     rgb_from_rgba(rendered.rgba(), rendered.pixel_width(), rendered.pixel_height())
 }
@@ -68,11 +73,11 @@ mod core_tests {
         let mut bmp = Cursor::new(Vec::new());
         source.write_to(&mut bmp, ImageFormat::Bmp).unwrap();
 
-        let thumbnail = (image::guess_format(bmp.get_ref()).map_err(Into::into).and_then(|format| decode_cover_image(bmp.get_ref(), format)).and_then(|image| thumbnail_from_image(&image))).unwrap();
+        let thumbnail = thumbnail_from_bytes(bmp.get_ref()).unwrap();
 
         assert_eq!(image::guess_format(&thumbnail).unwrap(), ImageFormat::Jpeg);
         let decoded = image::load_from_memory(&thumbnail).unwrap();
-        assert_eq!(decoded.to_rgb8().dimensions(), (THUMBNAIL_WIDTH, 480));
+        assert_eq!(decoded.to_rgb8().dimensions(), (THUMBNAIL_WIDTH, 450));
     }
 }
 
@@ -82,7 +87,11 @@ fn encode_jpeg(rgb: &[u8], width: u32, height: u32) -> ThumbnailResult<Vec<u8>> 
     Ok(encoded)
 }
 
-pub fn decode_cover_image(bytes: &[u8], format: ImageFormat) -> ThumbnailResult<RgbImage> {
+fn decode_cover(bytes: &[u8]) -> ThumbnailResult<RgbImage> {
+    decode_cover_image(bytes, image::guess_format(bytes)?)
+}
+
+fn decode_cover_image(bytes: &[u8], format: ImageFormat) -> ThumbnailResult<RgbImage> {
     if bytes.len() > MAX_COVER_IMAGE_BYTES {
         return Err("cover image exceeds the encoded size limit".into());
     }
@@ -149,28 +158,26 @@ fn validate_cover_image_dimensions(width: u32, height: u32) -> ThumbnailResult<(
 }
 
 /// Reads one cover resource and decodes it as SVG or a raster image.
-#[cfg(feature = "book-extractors")]
 fn decode_cover_resource(book: &mut Book, uri: &str) -> ThumbnailResult<RgbImage> {
     let bytes = book.read_resource_sync(uri, MAX_COVER_IMAGE_BYTES as u64)?;
     if uri.rsplit('.').next().is_some_and(|extension| extension.eq_ignore_ascii_case("svg")) {
         return decode_svg_cover(&bytes);
     }
-    let format = image::guess_format(&bytes)?;
-    decode_cover_image(&bytes, format)
+    decode_cover(&bytes)
 }
 
 /// Container parsing and record bounds belong to book-content. Thumbnail
 /// selection owns geometry checks and image decoding for text formats.
-#[cfg(feature = "book-extractors")]
-fn book_cover(mut book: Book, format: BookFormat) -> ThumbnailResult<Option<RgbImage>> {
+fn book_cover(format: TextFormat, reader: impl Read + Seek + Send + 'static) -> ThumbnailResult<Option<RgbImage>> {
+    let mut book = Book::open_reader(format, reader)?;
     let preferred = book.preferred_cover_resources()?;
     for uri in &preferred {
         match decode_cover_resource(&mut book, uri) {
             // Explicit artwork can be square, landscape or unusually tall.
             // Keep shape heuristics for undeclared reading-order fallbacks.
             // A tiny MOBI thumbnail still yields to its full cover record.
-            Ok(image) if matches!(format, BookFormat::Epub | BookFormat::Fb2) || (image.width() >= EPUB_FALLBACK_MIN_WIDTH && image.height() >= EPUB_FALLBACK_MIN_HEIGHT) => return Ok(Some(image)),
-            Err(error) if matches!(format, BookFormat::Epub | BookFormat::Fb2) || is_read_failure(&*error) => return Err(error),
+            Ok(image) if matches!(format, TextFormat::Epub | TextFormat::Fb2) || (image.width() >= EPUB_FALLBACK_MIN_WIDTH && image.height() >= EPUB_FALLBACK_MIN_HEIGHT) => return Ok(Some(image)),
+            Err(error) if matches!(format, TextFormat::Epub | TextFormat::Fb2) || is_read_failure(&*error) => return Err(error),
             _ => {}
         }
     }
@@ -188,7 +195,6 @@ fn book_cover(mut book: Book, format: BookFormat) -> ThumbnailResult<Option<RgbI
     Ok(None)
 }
 
-#[cfg(feature = "book-extractors")]
 fn decode_svg_cover(bytes: &[u8]) -> ThumbnailResult<RgbImage> {
     let options = resvg::usvg::Options::default();
     let tree = resvg::usvg::Tree::from_data(bytes, &options)?;
@@ -213,7 +219,7 @@ fn decode_svg_cover(bytes: &[u8]) -> ThumbnailResult<RgbImage> {
     rgb_from_rgba(pixmap.data(), THUMBNAIL_WIDTH, destination_height)
 }
 
-#[cfg(all(test, feature = "book-extractors"))]
+#[cfg(test)]
 mod book_extractor_tests {
     use super::*;
     use std::io::Write;
@@ -221,7 +227,7 @@ mod book_extractor_tests {
 
     #[test]
     fn declared_epub_covers_of_every_shape_use_generated_card_geometry() {
-        for (height, browse_height, _dense_height) in [(480, 309, 619), (600, 387, 774), (900, 480, 960), (1200, 480, 960)] {
+        for (height, browse_height) in [(480, 309), (600, 387), (900, 450), (1200, 450)] {
             let mut png = Cursor::new(Vec::new());
             DynamicImage::ImageRgb8(RgbImage::from_pixel(600, height, image::Rgb([180, 40, 20]))).write_to(&mut png, ImageFormat::Png).unwrap();
             let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
@@ -236,7 +242,7 @@ mod book_extractor_tests {
                 archive.start_file(name, stored).unwrap();
                 archive.write_all(bytes).unwrap();
             }
-            let versions = generate_thumbnail_with_pdf_renderer("epub", archive.finish().unwrap(), |_| panic!("EPUB should not invoke PDF rendering")).unwrap().expect("declared cover must be retained regardless of shape");
+            let versions = generate_thumbnail(BookFormat::Epub, archive.finish().unwrap()).unwrap().expect("declared cover must be retained regardless of shape");
             assert_eq!(image::load_from_memory(&versions).unwrap().to_rgb8().dimensions(), (300, browse_height));
         }
     }
@@ -268,9 +274,8 @@ mod book_extractor_tests {
             assert_eq!(cover.dimensions(), (300, 450));
             assert_eq!(cover.get_pixel(150, 225).0, [180, 40, 20]);
             let versions = thumbnail_from_image(&cover).unwrap();
-            assert_eq!(image::load_from_memory(&versions).unwrap().width(), 300);
             let high = image::load_from_memory(&versions).unwrap();
-            assert_eq!((high.width(), high.height()), (300, 480));
+            assert_eq!((high.width(), high.height()), (300, 450));
         }
     }
 }
@@ -280,11 +285,10 @@ mod pdf_cover;
 /// The book's cover, or none. A book whose bytes cannot be read as a cover
 /// has none: reading it again gives the same result. Only an I/O failure
 /// that says nothing about the bytes is an error, for the caller to retry.
-#[cfg(feature = "book-extractors")]
-pub fn generate_thumbnail_with_pdf_renderer<R: Read + Seek + Send + Sync + 'static>(extension: &str, reader: R, render: impl FnOnce(R) -> ThumbnailResult<RgbImage>) -> ThumbnailResult<Option<Vec<u8>>> {
-    match extract_cover(extension, reader, render) {
+pub fn generate_thumbnail<R: Read + Seek + Send + Sync + 'static>(format: BookFormat, reader: R) -> ThumbnailResult<Option<Vec<u8>>> {
+    match extract_cover(format, reader) {
         Err(error) if !is_read_failure(&*error) => {
-            log::warn!("{extension} book has no usable cover: {error}");
+            log::warn!("{format:?} book has no usable cover: {error}");
             Ok(None)
         }
         result => result,
@@ -293,34 +297,26 @@ pub fn generate_thumbnail_with_pdf_renderer<R: Read + Seek + Send + Sync + 'stat
 
 /// An I/O failure while reading the book, as opposed to bytes that are not
 /// a usable cover.
-#[cfg(feature = "book-extractors")]
 fn is_read_failure(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
     error.downcast_ref::<std::io::Error>().is_some_and(|error| !matches!(error.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput | std::io::ErrorKind::UnexpectedEof))
 }
 
 /// Extract simple opaque PDF image covers directly; render complex pages with PDFium.
 /// Resizing/encoding consumes owned pixels after PDFium finishes rendering.
-#[cfg(feature = "book-extractors")]
-fn extract_cover<R: Read + Seek + Send + Sync + 'static>(extension: &str, mut reader: R, render: impl FnOnce(R) -> ThumbnailResult<RgbImage>) -> ThumbnailResult<Option<Vec<u8>>> {
-    let cover = match extension {
-        "epub" | "mobi" | "azw" | "azw3" | "fb2" | "fbz" | "fb2.zip" => {
-            let format = match extension {
-                "epub" => BookFormat::Epub,
-                "fb2" | "fbz" | "fb2.zip" => BookFormat::Fb2,
-                _ => BookFormat::Mobi,
-            };
-            book_cover(Book::open_reader(format, reader)?, format)?
-        }
-        "cbz" => {
+fn extract_cover<R: Read + Seek + Send + Sync + 'static>(format: BookFormat, mut reader: R) -> ThumbnailResult<Option<Vec<u8>>> {
+    let cover = match format {
+        BookFormat::Epub => book_cover(TextFormat::Epub, reader)?,
+        BookFormat::Mobi => book_cover(TextFormat::Mobi, reader)?,
+        BookFormat::Fb2 => book_cover(TextFormat::Fb2, reader)?,
+        BookFormat::Cbz => {
             let mut book = book_content::comic::ComicBook::open_reader(reader)?;
-            let bytes = book.read_page(book.cover_page)?;
-            Some(decode_cover_image(&bytes, image::guess_format(&bytes)?)?)
+            Some(decode_cover(&book.read_page(book.cover_page)?)?)
         }
-        "m4b" => {
+        BookFormat::M4b => {
             let tag = mp4ameta::Tag::read_from(&mut reader)?;
-            tag.artwork().map(|artwork| decode_cover_image(artwork.data, image::guess_format(artwork.data)?)).transpose()?
+            tag.artwork().map(|artwork| decode_cover(artwork.data)).transpose()?
         }
-        "mp3folder" => {
+        BookFormat::Mp3Folder => {
             let mut archive = zip::ZipArchive::new(reader)?;
             let mut cover = None;
             for index in 0..archive.len() {
@@ -332,7 +328,7 @@ fn extract_cover<R: Read + Seek + Send + Sync + 'static>(extension: &str, mut re
                     }
                     let mut bytes = Vec::new();
                     entry.read_to_end(&mut bytes)?;
-                    cover = image::guess_format(&bytes).ok().and_then(|format| decode_cover_image(&bytes, format).ok());
+                    cover = decode_cover(&bytes).ok();
                     break;
                 }
             }
@@ -351,24 +347,23 @@ fn extract_cover<R: Read + Seek + Send + Sync + 'static>(extension: &str, mut re
                     audiobook_folder::inspect_mp3(std::io::Cursor::new(audio), true).ok()
                 };
                 if let Some(bytes) = facts.and_then(|facts| facts.artwork) {
-                    cover = image::guess_format(&bytes).ok().and_then(|format| decode_cover_image(&bytes, format).ok());
+                    cover = decode_cover(&bytes).ok();
                 }
             }
             cover
         }
-        "pdf" => Some(match pdf_cover::extract(&mut reader) {
+        BookFormat::Pdf => Some(match pdf_cover::extract(&mut reader) {
             Some(image) => image,
             None => {
                 reader.seek(SeekFrom::Start(0))?;
-                render(reader)?
+                render_pdf_cover(reader)?
             }
         }),
-        _ => None,
     };
     cover.as_ref().map(thumbnail_from_image).transpose()
 }
 
-#[cfg(all(test, feature = "book-extractors"))]
+#[cfg(test)]
 mod audiobook_sidecar_tests {
     use super::*;
     use std::io::Write as _;
@@ -384,7 +379,7 @@ mod audiobook_sidecar_tests {
         archive.start_file("cover.png", stored).unwrap();
         archive.write_all(png.get_ref()).unwrap();
         let bytes = archive.finish().unwrap().into_inner();
-        assert!(generate_thumbnail_with_pdf_renderer("mp3folder", std::io::Cursor::new(bytes), render_pdf_cover).unwrap().is_some());
+        assert!(generate_thumbnail(BookFormat::Mp3Folder, std::io::Cursor::new(bytes)).unwrap().is_some());
     }
 
     #[test]
@@ -409,6 +404,6 @@ mod audiobook_sidecar_tests {
         archive.start_file("01.mp3", stored).unwrap();
         archive.write_all(&mp3).unwrap();
         let bytes = archive.finish().unwrap().into_inner();
-        assert!(generate_thumbnail_with_pdf_renderer("mp3folder", std::io::Cursor::new(bytes), render_pdf_cover).unwrap().is_some());
+        assert!(generate_thumbnail(BookFormat::Mp3Folder, std::io::Cursor::new(bytes)).unwrap().is_some());
     }
 }

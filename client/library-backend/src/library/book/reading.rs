@@ -5,7 +5,7 @@ use crate::executor::{self, BackendFuture};
 use crate::library::LibraryHandle;
 use crate::{BookId, LibraryError};
 use futures_util::TryFutureExt;
-use library_model::{BookSource};
+use library_model::BookSource;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -64,7 +64,19 @@ impl LibraryHandle {
     pub async fn book_source_cover(self, source: BookSource) -> Result<Option<Vec<u8>>, LibraryError> {
         match source {
             BookSource::Library { book_id } | BookSource::Catalog { book_id } => self.thumbnail(book_id).await,
-            BookSource::ExternalCatalog { entry, .. } => executor::with_io_context(async { Ok(library_catalog::external_cover(entry).await) }).await,
+            BookSource::ExternalCatalog { entry, .. } => {
+                executor::with_io_context(async {
+                    if let Some(book) = library_catalog::remote::book(entry).await? {
+                        let bytes = library_catalog::remote_cover(entry, book.cover_url.as_deref()).await?;
+                        return match bytes {
+                            Some(bytes) => Ok(Some(cpu_contract::cover(&*self.owner.resources.cpu, bytes).await?)),
+                            None => Ok(None),
+                        };
+                    }
+                    Ok(library_catalog::cover(entry).await)
+                })
+                .await
+            }
         }
     }
 

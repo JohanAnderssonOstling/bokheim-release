@@ -1,11 +1,10 @@
 use crate::cleanup::lock_publication;
-use crate::{BookStorageUsage, LibraryStorageUsage, StorageUsage};
+use crate::{LibraryStorageUsage, StorageUsage};
 use content_address::ContentHash;
 use server_asset_store::{AssetError, FsAssetStore, PreparedCatalogBook};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
-use sync_common::api::assets::{BlobManifestEntry, BlobManifestRejectionReason, BlobManifestResponse, RejectedBlobManifestEntry};
+use sync_common::api::assets::{BlobManifestEntry, BlobManifestRejectionReason, BlobManifestResponse, OwnedBlob, RejectedBlobManifestEntry};
 use sync_common::{BookId, LibraryId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,9 +62,7 @@ fn size_i64(size: u64) -> Result<i64, AssetError> {
 // This query checks ownership and deletion together, retaining the library
 // share lock until commit so deletion cannot pass.
 async fn require_cloud_storage(transaction: &mut Transaction<'_, Postgres>, user: &str, library: &LibraryId) -> Result<(), AssetError> {
-    let phase_started = Instant::now();
     let owned: Option<bool> = sqlx::query_scalar(include_str!("sql/cloud_storage/require_library.sql")).bind(library.to_string()).bind(user).fetch_optional(&mut **transaction).await.map_err(storage)?;
-    tracing::debug!(target: "sync_performance", phase = "asset_library_authorize", elapsed_ms = phase_started.elapsed().as_secs_f64() * 1000.0);
     if owned.is_some() { Ok(()) } else { Err(AssetError::Forbidden) }
 }
 
@@ -75,9 +72,7 @@ async fn ensure_account(transaction: &mut Transaction<'_, Postgres>, user_id: &s
 }
 
 async fn account_snapshot(transaction: &mut Transaction<'_, Postgres>, user_id: &str) -> Result<AccountSnapshot, AssetError> {
-    let phase_started = Instant::now();
     let row = sqlx::query(include_str!("sql/account/select.sql")).bind(user_id).fetch_one(&mut **transaction).await.map_err(storage)?;
-    tracing::debug!(target: "sync_performance", phase = "account_snapshot", elapsed_ms = phase_started.elapsed().as_secs_f64() * 1000.0);
     Ok(AccountSnapshot { limit: row.try_get("quota_bytes").map_err(storage)?, used: row.try_get("used_bytes").map_err(storage)?, reserved: row.try_get("reserved_bytes").map_err(storage)? })
 }
 
@@ -87,10 +82,7 @@ async fn expire_reservations(transaction: &mut Transaction<'_, Postgres>, user_i
 }
 
 async fn begin_asset_transaction(pool: &PgPool) -> Result<Transaction<'_, Postgres>, AssetError> {
-    let phase_started = Instant::now();
-    let transaction = pool.begin().await.map_err(storage)?;
-    tracing::debug!(target: "sync_performance", phase = "asset_pool_acquire_and_begin", elapsed_ms = phase_started.elapsed().as_secs_f64() * 1000.0);
-    Ok(transaction)
+    pool.begin().await.map_err(storage)
 }
 
 async fn prepare_account(transaction: &mut Transaction<'_, Postgres>, user_id: &str) -> Result<AccountSnapshot, AssetError> {
@@ -120,19 +112,6 @@ pub(super) async fn library_storage_usage(pool: &PgPool, user_id: &str) -> Resul
             let used_bytes: i64 = row.try_get("used_bytes").map_err(storage)?;
             let library_id = library_id.parse::<LibraryId>().map_err(|error| AssetError::Storage(format!("stored library id {library_id} is not a valid identifier: {error}")))?;
             Ok(LibraryStorageUsage { library_id, used_bytes: used_bytes.max(0) as u64 })
-        })
-        .collect()
-}
-
-pub(super) async fn book_storage_usage(pool: &PgPool, user_id: &str, limit: usize) -> Result<Vec<BookStorageUsage>, AssetError> {
-    let limit = i64::try_from(limit).map_err(storage)?;
-    let rows = sqlx::query(include_str!("sql/assets/book_storage_usage.sql")).bind(user_id).bind(limit).fetch_all(pool).await.map_err(storage)?;
-    rows.into_iter()
-        .map(|row| {
-            let hash: Vec<u8> = row.try_get("content_hash").map_err(storage)?;
-            let book_id = BookId::try_from(hash.as_slice()).map_err(storage)?;
-            let used_bytes: i64 = row.try_get("used_bytes").map_err(storage)?;
-            Ok(BookStorageUsage { book_id, used_bytes: used_bytes.max(0) as u64 })
         })
         .collect()
 }
@@ -228,14 +207,14 @@ pub(super) async fn negotiate_books(
         }
         if owned {
             let checksum = stored_checksum.ok_or(AssetError::HashMismatch)?;
-            if store.book_size(&checksum).await?.is_some() {
-                response.owned.push(hash);
+            if let Some(size_bytes) = store.book_size(&checksum).await? {
+                response.owned.push(OwnedBlob { book_id: hash, size_bytes, byte_checksum: checksum });
             } else if catalog.contains_key(&checksum) && requested_checksum == Some(checksum) {
                 let size = stored_size.ok_or(AssetError::HashMismatch)? as u64;
                 if catalog.get_mut(&checksum).expect("checked public source").install_pin(size)? {
                     catalog_hashes.push(checksum.as_bytes().to_vec());
                 }
-                response.owned.push(hash);
+                response.owned.push(OwnedBlob { book_id: hash, size_bytes: size, byte_checksum: checksum });
             } else {
                 response.upload.push(hash);
             }
@@ -257,7 +236,7 @@ pub(super) async fn negotiate_books(
             };
             if stored {
                 bind_book(&mut transaction, user_id, &hash, requested_size, checksum).await?;
-                response.owned.push(hash);
+                response.owned.push(OwnedBlob { book_id: hash, size_bytes: requested_size as u64, byte_checksum: checksum });
             } else {
                 response.upload.push(hash);
             }
@@ -285,7 +264,7 @@ pub(super) async fn negotiate_books(
                 catalog_hashes.push(checksum.as_bytes().to_vec());
             }
             newly_owned.insert(checksum);
-            response.owned.push(hash);
+            response.owned.push(OwnedBlob { book_id: hash, size_bytes: requested_size as u64, byte_checksum: checksum });
         } else {
             // This is an admission preview. The ordinary PUT reservation makes
             // the quota decision durable immediately before bytes are accepted.
@@ -300,7 +279,7 @@ pub(super) async fn negotiate_books(
     }
 
     if !response.owned.is_empty() {
-        let owned_hashes: Vec<_> = response.owned.iter().map(|hash| hash.as_bytes().to_vec()).collect();
+        let owned_hashes: Vec<_> = response.owned.iter().map(|owned| owned.book_id.as_bytes().to_vec()).collect();
         sqlx::query(include_str!("sql/cloud_storage/claim_batch.sql")).bind(library_id.to_string()).bind(user_id).bind(&owned_hashes).execute(&mut *transaction).await.map_err(storage)?;
     }
     if !catalog_hashes.is_empty() {
@@ -425,9 +404,7 @@ async fn record_library_claim(tx: &mut Transaction<'_, Postgres>, user: &str, li
 pub(super) async fn finish_book_upload(transaction: &mut Transaction<'_, Postgres>, user: &str, library: &LibraryId, hash: &BookId, admission: &BookUploadAdmission, actual: u64, checksum: ContentHash) -> Result<(), AssetError> {
     require_cloud_storage(transaction, user, library).await?;
     ensure_account(transaction, user).await?;
-    let phase_started = Instant::now();
     sqlx::query("SELECT user_id FROM user_storage_account WHERE user_id=$1 FOR UPDATE").bind(user).fetch_one(&mut **transaction).await.map_err(storage)?;
-    tracing::debug!(target: "sync_performance", phase = "upload_account_lock", elapsed_ms = phase_started.elapsed().as_secs_f64() * 1000.0);
     // Bind the logical ID after byte verification, then charge the actual
     // canonical bytes once regardless of how many logical books use them.
     let charged = bind_book(transaction, user, hash, size_i64(actual)?, checksum).await?;

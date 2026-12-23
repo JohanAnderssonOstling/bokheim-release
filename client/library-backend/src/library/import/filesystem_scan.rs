@@ -4,14 +4,12 @@ use crate::library::LibraryResources;
 use crate::placement::FileScope;
 use crate::{ImportFailure, ImportFailureKind, LibraryError};
 use content_address::BookId;
-use library_model::{CopiedFileContent, FailedFileReason, LibraryUpdate};
-use std::collections::HashMap;
+use library_model::{CopiedFileContent, DirId, FailedFileReason, LibraryUpdate};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 use book_model::BookRecord;
-use client_platform_runtime::profiling::ProfileSpan;
 use client_platform_runtime::task_scope::OnDrop;
 use filesystem_scanner::filesystem_scan::{PUBLISH_BATCH_SIZE, ScanBookIndex, discover, discover_paths, inspect_files};
 use library_database::{BookRegistration, FailedFile, FilesystemScan, ScanSnapshot};
@@ -32,33 +30,11 @@ struct BatchReport {
     rejected: Vec<FailedFile>,
 }
 
-struct ScanProfileStage {
-    name: &'static str,
-    files: usize,
-    started: Option<Instant>,
-    _detail: ProfileSpan,
-}
-
-impl ScanProfileStage {
-    fn new(name: &'static str, files: usize) -> Self {
-        Self { name, files, started: log::log_enabled!(target: "library_add_profile", log::Level::Debug).then(Instant::now), _detail: ProfileSpan::new(name, "scan_phase") }
-    }
-}
-
-impl Drop for ScanProfileStage {
-    fn drop(&mut self) {
-        if let Some(started) = self.started {
-            log::debug!(target: "library_add_profile", "stage={} files={} elapsed_ms={:.3}", self.name, self.files, started.elapsed().as_secs_f64() * 1000.0);
-        }
-    }
-}
-
 impl LibraryResources {
     /// Completes one walk. Scans are not retried: the folder watcher requests
     /// another when anything changes, including files skipped this time.
     /// Scanning activity is separate from committed contents notifications.
     pub(crate) async fn scan_folder(&self) -> Result<(), LibraryError> {
-        let _profile = ScanProfileStage::new("scan", 0);
         let assets = self.storage.clone();
         if !assets.root_available() {
             return Err(LibraryError::from(operation_failure::OperationError::classified(operation_failure::Failure::LibraryFolderUnavailable, "library folder identity is unavailable")));
@@ -69,9 +45,7 @@ impl LibraryResources {
             self.scanning.store(false, Ordering::Release);
             self.events.publish(LibraryUpdate::Scanning(false));
         });
-        let profile = ScanProfileStage::new("snapshot", 0);
         let snapshot = self.database.run(move |database| database.scan_snapshot()).await?;
-        drop(profile);
         let scan = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(self.scan_once(snapshot))).await.unwrap_or_else(|_| Err(LibraryError::from("library scan panicked")));
         // Finish already committed observations even when a later batch failed.
         let files = self.finish_file_changes(FileScope::All).await;
@@ -89,7 +63,6 @@ impl LibraryResources {
         let (mut snapshot, mut discovery) = crate::executor::run_blocking({
             let root = assets.native_library_root().to_owned();
             move || {
-                let _profile = ScanProfileStage::new("discovery", 0);
                 let _root = root_access;
                 let discovery = discover(root, &snapshot);
                 (snapshot, discovery)
@@ -97,11 +70,12 @@ impl LibraryResources {
         })
         .await?;
         let failed = self.database.query(|database| database.failed_files()).await?;
+        // A book found in a new folder while its old file is missing has moved.
+        let earlier: HashSet<(BookId, DirId)> = snapshot.placements.iter().map(|placement| (placement.book_id, placement.directory)).collect();
         let report = self.admit_discovery(&mut snapshot, &mut discovery, AdmissionPolicy::Scan, &failed).await?;
         if !assets.root_available() {
             return Err(LibraryError::from("library folder changed during scanning"));
         }
-        let _profile = ScanProfileStage::new("finalize", 0);
         // Rejected files are remembered; they do not make the scan incomplete.
         let readable = discovery.readable && report.failures.is_empty();
         let current = report.rejected;
@@ -110,7 +84,7 @@ impl LibraryResources {
         } else if !current.is_empty() {
             self.database.run(move |database| database.record_failed_files(&current)).await?;
         }
-        self.database.run(move |database| database.finish_filesystem_scan(&mut snapshot, &discovery, readable)).await?;
+        self.database.run(move |database| database.finish_filesystem_scan(&mut snapshot, &discovery, readable, &earlier)).await?;
         Ok(())
     }
 
@@ -143,9 +117,7 @@ impl LibraryResources {
                     None => candidates.push(file.clone()),
                 }
             }
-            let profile = ScanProfileStage::new("inspection", files.len());
             let (inspected, rejected) = inspect_files(assets.native_library_root(), &candidates, snapshot, &known, &self.cpu, |observations| self.database.query(move |database| database.plan_book_inspections(&observations))).await?;
-            drop(profile);
             if !assets.root_available() {
                 return Err(LibraryError::from("library folder changed during scanning"));
             }
@@ -193,12 +165,10 @@ impl LibraryResources {
     /// Admit the same inspected observations for discovery
     /// and explicit imports. Only a complete scan may reconcile missing files.
     async fn admit_filesystem_batch(&self, snapshot: &mut ScanSnapshot, discovery: &FilesystemScan, inspected: &[BookRegistration], importing: bool, catalog_record: Option<BookRecord>, report: &mut BatchReport) -> Result<(), LibraryError> {
-        let count = inspected.len();
         let inspected = inspected.to_vec();
         if !self.storage.root_available() {
             return Err(LibraryError::from("library folder changed during admission"));
         }
-        let _profile = ScanProfileStage::new("commit", count);
         let mut next = snapshot.clone();
         let discovery = discovery.clone();
         let (next, admission) = self

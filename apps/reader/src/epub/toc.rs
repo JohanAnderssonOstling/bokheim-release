@@ -11,7 +11,7 @@ use html_pipeline::{MarkupSyntax, decode_html_bytes, parse_document};
 use skrift_column_paginator::SourcePosition;
 use std::collections::HashMap;
 
-#[cfg(any(test, all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32")))))]
+#[cfg(any(test, all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32"))))]
 use book_content::is_navigation_section_title;
 
 pub(crate) use book_content::{ResolvedTocEntry, TocSourcePositions as SourcePositions};
@@ -79,13 +79,13 @@ impl TocState {
         self.chapter_ordinals().into_iter().rev().find(|chapter| *chapter <= ordinal)
     }
 
-    #[cfg(any(test, all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32")))))]
+    #[cfg(any(test, all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32"))))]
     pub(crate) fn chapter_for_document(&self, document: usize) -> Option<usize> {
         let ordinal = self.ordinal_for_document(document)?;
         self.chapter_ordinals().into_iter().rev().find(|chapter| *chapter <= ordinal)
     }
 
-    #[cfg(any(test, all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32")))))]
+    #[cfg(any(test, all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32"))))]
     pub(crate) fn narration_excludes_cfi(&self, cfi: &str) -> bool {
         let Some(position) = self.cfi.parse_source_position(cfi) else { return false };
         let Some(ordinal) = self.ordinal_for_position(&position) else { return false };

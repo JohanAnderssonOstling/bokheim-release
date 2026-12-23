@@ -67,7 +67,20 @@ impl Drop for AudioSource {
     }
 }
 
+#[cfg(feature = "kobo")]
+#[derive(PartialEq)]
+struct ProgressDisplay {
+    minute: u64,
+    chapter: usize,
+    running: bool,
+    active: bool,
+    buffering: bool,
+    error: Option<String>,
+}
+
 pub struct Audiobook {
+    #[cfg(feature = "kobo")]
+    progress_display: Option<ProgressDisplay>,
     cover_task: Option<Task<()>>,
     restore_cover: Vec<u8>,
     #[cfg(target_os = "android")]
@@ -303,6 +316,8 @@ impl PlaybackSession {
         let status_hash = locator.book_id();
         let mut session = Self::with_source(
             Audiobook {
+                #[cfg(feature = "kobo")]
+                progress_display: None,
                 cover_task: None,
                 restore_cover: Vec::new(),
                 #[cfg(target_os = "android")]
@@ -741,6 +756,18 @@ impl PlaybackSession {
         cx.notify();
     }
 
+    pub(super) fn chapter_progress(&self) -> (Duration, Duration) {
+        self.source
+            .book
+            .as_ref()
+            .and_then(|book| book.chapters.get(self.active_chapter_index()))
+            .map(|chapter| {
+                let duration = chapter.end().saturating_sub(chapter.start());
+                (self.source.position.saturating_sub(chapter.start()).min(duration), duration)
+            })
+            .unwrap_or_default()
+    }
+
     pub(super) fn active_chapter_index(&self) -> usize {
         let Some(book) = &self.source.book else { return 0 };
         active_chapter_index(&book.chapters, self.source.position)
@@ -786,6 +813,17 @@ impl PlaybackHost for PlaybackSession {
             self.progress(chapter, remaining, cx);
         }
         self.source.persist_position(self.backend.as_ref(), !self.is_running());
+    }
+
+    #[cfg(feature = "kobo")]
+    fn should_notify_playback(&mut self) -> bool {
+        // Keep transport and position tracking precise, but redraw progress only
+        // at minute boundaries or when the visible playback state changes.
+        let display =
+            ProgressDisplay { minute: self.chapter_progress().0.as_secs() / 60, chapter: self.active_chapter_index(), running: self.is_running(), active: self.is_active(), buffering: self.is_buffering(), error: self.error.clone() };
+        let changed = self.source.progress_display.as_ref() != Some(&display);
+        self.source.progress_display = Some(display);
+        changed
     }
 }
 

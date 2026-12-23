@@ -17,9 +17,25 @@ SELECT server_library_created FROM sync_metadata WHERE singleton = 1;
 
 -- name: shared_request_thumbnail!
 -- param: content_hash: &BookId
+-- Check or make the cover; an existing thumbnail is confirmed, never replaced.
 INSERT INTO book_transfer(content_hash, cover_state)
 SELECT content_hash, 'pending' FROM book WHERE content_hash = :content_hash AND deleted_at IS NULL
 ON CONFLICT(content_hash) DO UPDATE SET cover_state = 'pending';
+
+-- name: shared_record_covers_ready!
+-- param: hashes: &str
+-- Every source of a stored cover (generation, provider, catalog, download) ends here.
+INSERT INTO book_transfer(content_hash, cover_state)
+SELECT b.content_hash, 'ready'
+FROM json_each(:hashes) requested
+JOIN book b ON b.content_hash = unhex(requested.value)
+WHERE b.deleted_at IS NULL
+ON CONFLICT(content_hash) DO UPDATE SET cover_state = 'ready'
+WHERE book_transfer.cover_state IS NOT 'ready';
+
+-- name: shared_discard_thumbnail!
+-- param: content_hash: &BookId
+UPDATE book_transfer SET cover_state = NULL WHERE content_hash = :content_hash AND cover_state = 'pending';
 
 
 -- name: shared_scanner_sequence?

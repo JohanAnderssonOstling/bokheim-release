@@ -215,7 +215,7 @@ fn plausible_book_year(value: &str) -> Option<i32> {
     value.split(|character: char| !character.is_ascii_digit()).filter(|part| part.len() == 4).filter_map(|part| part.parse::<i32>().ok()).find(|year| (1450..=2100).contains(year))
 }
 
-fn looks_like_person_name(value: &str) -> bool {
+pub(crate) fn looks_like_person_name(value: &str) -> bool {
     const PARTICLES: &[&str] = &["al", "bin", "da", "de", "del", "den", "der", "di", "du", "la", "le", "van", "von"];
     const NON_NAMES: &[&str] =
         &["abridged", "answers", "solutions", "book", "edition", "guide", "histories", "illustrated", "introduction", "introductions", "manual", "novel", "revised", "series", "textbook", "translation", "unabridged", "volume"];

@@ -3,7 +3,7 @@
 use gpui::prelude::*;
 use gpui::{Div, SharedString, div, px, rems};
 
-use crate::{BrowserTheme, Button, CONTENT_INSET, SPACE_MD, SPACE_SM, SPACE_XS, SPACE_XXS, TEXT_SM, row, topbar_action_height_rem, topbar_height_rem};
+use crate::{BrowserTheme, Button, CONTENT_INSET, SPACE_MD, SPACE_SM, SPACE_XS, SPACE_XXS, TEXT_SM, row, ruled_topbar_height_rem, topbar_height_rem};
 
 /// A full-width bar along the bottom of the window, ruled off from the page
 /// above: the navigation bar, and the audiobook dock.
@@ -38,14 +38,20 @@ pub fn topbar(theme: BrowserTheme) -> Div {
         .flex_row()
         .items_center()
         .gap(px(if crate::touch_ui() { SPACE_XXS } else { SPACE_MD }))
-        .when(cfg!(feature = "kobo"), |bar| bar.pl(px(CONTENT_INSET)))
-        .pr(px(if cfg!(feature = "kobo") { CONTENT_INSET } else { SPACE_MD }))
+        .when(cfg!(feature = "kobo") || crate::touch_ui(), |bar| bar.pl(px(CONTENT_INSET)))
+        .pr(px(if cfg!(feature = "kobo") || crate::touch_ui() { CONTENT_INSET } else { SPACE_MD }))
         .bg(theme.page_bg)
 }
 
 /// The reader's single-row topbar, sized to its controls without extra vertical
-/// inset and ruled off from the book under it. Kobo keeps the shared bar height.
+/// inset and ruled off from the book under it. On Kobo it is as tall as the
+/// bottom navigation and its actions reach the corners, like the tiles below.
 pub fn ruled_topbar(theme: BrowserTheme) -> Div {
-    topbar(theme).when(!cfg!(feature = "kobo"), |bar| bar.h_auto().min_h(rems(topbar_action_height_rem())).px(px(SPACE_XS))).border_b_1().border_color(theme.rule)
+    topbar(theme).h_auto().min_h(rems(ruled_topbar_height_rem())).map(|bar| if cfg!(feature = "kobo") { bar.px_0() } else { bar.px(px(SPACE_XS)) }).border_b_1().border_color(theme.rule)
+}
+
+/// Sizes an icon action to fill the height of [`ruled_topbar`].
+pub fn ruled_topbar_action(button: Button) -> Button {
+    button.size(rems(ruled_topbar_height_rem()))
 }
 

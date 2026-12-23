@@ -37,11 +37,21 @@ pub struct BookAddition {
 impl BookAddition {
     /// Apply optional enrichment to the current record.
     pub fn apply_enrichment(&mut self, record: BookRecord, result: EnrichmentResult) {
+        let collections = book_model::merge_collections(self.record.book.collections.iter().chain(&record.book.collections).cloned());
+        let identifiers = book_model::merge_identifiers(self.record.book.identifiers.iter().chain(&record.book.identifiers).cloned());
+        let languages = if self.record.book.languages.is_empty() { record.book.languages.clone() } else { self.record.book.languages.clone() };
+        let publishers = if self.record.book.publishers.is_empty() { record.book.publishers.clone() } else { self.record.book.publishers.clone() };
         let year = self.record.book.year.or(record.book.year);
+        let first_publication_year = self.record.book.first_publication_year.or(record.book.first_publication_year);
         // An answer naming no author never erases the authors the file declares.
         let keep_contributors = record.authors().next().is_none() && self.record.authors().next().is_some();
         self.record.metadata.book = record.metadata.book;
+        self.record.book.collections = collections;
+        self.record.book.identifiers = identifiers;
+        self.record.book.languages = languages;
+        self.record.book.publishers = publishers;
         self.record.book.year = year;
+        self.record.book.first_publication_year = first_publication_year;
         if !keep_contributors {
             self.record.metadata.contributors = record.metadata.contributors;
         }
@@ -232,8 +242,8 @@ fn validate_navigation(value: &BookTocDocument, book_id: &BookId) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
-    use book_model::BookLocation;
     use super::*;
+    use book_model::BookLocation;
 
     #[test]
     fn canonical_content_uses_its_current_persisted_discriminant() {

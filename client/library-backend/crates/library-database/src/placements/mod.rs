@@ -24,8 +24,6 @@ use crate::transfer::ImportedBook;
 #[cfg(feature = "scanner")]
 use book_model::BookRecord;
 use book_model::PdfReaderMetadata;
-#[cfg(feature = "scanner")]
-use client_platform_runtime::profiling::ProfileSpan;
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::Path;
@@ -1283,7 +1281,6 @@ impl Database {
         }
         let replaced = if importing { snapshot.placements.iter().filter(|old| books.iter().any(|book| old.directory == book.parent_id && old.name == book.published.name)).map(|old| old.book_id).collect::<Vec<_>>() } else { Vec::new() };
         self.update_filesystem_snapshot(snapshot, discovery, importing, |transaction, snapshot, excluded_paths, needs_rescan| {
-            let directories = ProfileSpan::new("directory_updates", "batch");
             for directory in &discovery.directories {
                 if excluded_paths.iter().any(|excluded| Path::new(&directory.relative_path).starts_with(Path::new(excluded))) {
                     continue;
@@ -1309,14 +1306,12 @@ impl Database {
                 }
             }
             transaction.project()?;
-            drop(directories);
             let mut admitted = Vec::new();
             let parents = books.iter().map(|book| book.parent_id.to_string()).collect::<Vec<_>>();
             let mut folders = FolderPaths::for_directories(transaction, parents.iter().map(String::as_str))?;
             let mut catalog_records = Vec::new();
             let mut pending: Vec<BookRegistration> = Vec::with_capacity(books.len());
             'books: for mut import in books {
-                let _book = ProfileSpan::new("book_import", &import.published.name);
                 let outcome = admitted.len();
                 admitted.push((import.published.relative_path.clone(), None));
                 if scan_path_in(excluded_paths, &import.published.relative_path) {
@@ -1352,14 +1347,12 @@ impl Database {
                     transaction.project()?;
                     forget_file(transaction, &old.directory.to_string(), &old.book_id)?;
                 }
-                let admission = ProfileSpan::new("book_admission", "book");
-                if importing && let Some(record) = import.catalog_record(catalog_record.clone())? {
+                if importing && let Some(record) = catalog_record.clone() {
                     catalog_records.push((book_id, record));
                 }
                 let created = importing && !has_live_membership(transaction, &import.parent_id, &book_id)?;
                 transaction.admit_book(&mut import, |book_id, metadata| transaction.prepare_inspected_metadata(book_id, metadata, match_names))?;
                 admitted[outcome].1 = Some(ImportedBook { book_id, created });
-                drop(admission);
                 pending.push(import);
             }
             transaction.record_book_files(pending.drain(..))?;
@@ -1377,10 +1370,10 @@ impl Database {
     }
 
     /// Finish a full scan. Only a readable, current scan can clear missing files.
+    /// `earlier` holds the placements that existed before this scan admitted files.
     #[cfg(feature = "scanner")]
-    pub fn finish_filesystem_scan(&self, snapshot: &mut ScanSnapshot, discovery: &FilesystemScan, readable: bool) -> Result<ScanApplyResult, DatabaseError> {
+    pub fn finish_filesystem_scan(&self, snapshot: &mut ScanSnapshot, discovery: &FilesystemScan, readable: bool, earlier: &HashSet<(BookId, DirId)>) -> Result<ScanApplyResult, DatabaseError> {
         self.update_filesystem_snapshot(snapshot, discovery, false, |transaction, snapshot, excluded_paths, needs_rescan| {
-            let finalization = ProfileSpan::new("scan_reconciliation", "batch");
             let known: HashMap<_, _> = snapshot.placements.iter().map(|old| ((old.directory, old.name.as_str()), old)).collect();
             {
                 let mut sizes = transaction.prepare_cached(
@@ -1416,11 +1409,19 @@ impl Database {
                     {
                         continue;
                     }
-                    // Absence is local availability, not a synchronized deletion.
+                    // Absence is local availability, not a synchronized deletion,
+                    // unless the file moved to a folder admitted in this scan, or
+                    // the bytes exist nowhere else: then the user removed the file.
+                    // Its placement goes, and the last one goes to Trash.
                     forget_file(transaction, &old.directory.to_string(), &old.book_id)?;
+                    let moved = snapshot.placements.iter().any(|new| new.book_id == old.book_id && new.directory != old.directory && !earlier.contains(&(new.book_id, new.directory)));
+                    if (moved || crate::content_identity::canonical_hash(transaction, old.book_id)?.is_none())
+                        && transaction.remove_book_placement_record_select(&old.directory.to_string(), &old.book_id, |row| row.get::<_, bool>(0))?
+                    {
+                        remove_book_placement_in(transaction, &old.book_id, &old.directory)?;
+                    }
                 }
             }
-            drop(finalization);
             Ok(())
         })
         .map(|(result, (), _)| result)
@@ -1431,12 +1432,7 @@ impl Database {
     fn update_filesystem_snapshot<T>(
         &self, snapshot: &mut ScanSnapshot, _discovery: &FilesystemScan, _validate_directories: bool, apply: impl FnOnce(&WriteTransaction<'_>, &ScanSnapshot, &mut Vec<String>, &mut bool) -> Result<T, DatabaseError>,
     ) -> Result<(ScanApplyResult, T, Vec<String>), DatabaseError> {
-        let _call = ProfileSpan::new("scan_database_apply", "batch");
-        let waiting = ProfileSpan::new("database_writer_wait", "batch");
         let (result, value, revision, inventory, excluded_paths, rejected_directories) = self.write(|transaction| {
-            drop(waiting);
-            let _body = ProfileSpan::new("scan_transaction_body", "batch");
-            let guard = ProfileSpan::new("placement_guard", "batch");
             let current_revision: i64 = transaction.scanner_file_work_revision(|row| row.get(0))?;
             let current_sequence = first_column::<i64>(|read| transaction.shared_scanner_sequence(read))?.unwrap_or_default();
             let mut needs_rescan = current_revision != snapshot.work_revision || current_sequence != snapshot.scan_id;
@@ -1449,9 +1445,7 @@ impl Database {
                 excluded_paths.extend(changed_scan_paths(transaction, snapshot, &placements, &directories, &mut folders)?);
                 excluded_paths.sort_unstable();
                 excluded_paths.dedup();
-                log::debug!(target: "library_add_profile", "follow_up_scan=file_work_or_placements expected_revision={} actual_revision={current_revision} excluded_paths={}", snapshot.work_revision, excluded_paths.len());
             }
-            drop(guard);
             let value = apply(transaction, snapshot, &mut excluded_paths, &mut needs_rescan)?;
             // Include our own writes in the next guard, retaining exclusions for
             // concurrent edits until the follow-up walk sees their final paths.
@@ -1472,7 +1466,6 @@ impl Database {
                     }
                 }
             }
-            let _refresh = ProfileSpan::new("scan_guard_refresh", "batch");
             let inventory = scan_inventory_update(transaction, snapshot)?;
             let revision = transaction.scanner_file_work_revision(|row| row.get(0))?;
             Ok((if needs_rescan { ScanApplyResult::AppliedNeedsRescan } else { ScanApplyResult::Applied }, value, revision, inventory, excluded_paths, rejected_directories))

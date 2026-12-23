@@ -35,6 +35,19 @@ message Metadata {
   optional sint32 year = 4;
   // Maximum entries: 4096.
   repeated Subject subjects = 5;
+  // Maximum entries: 256.
+  repeated Collection collections = 6;
+  optional sint32 first_publication_year = 7;
+}
+
+message Collection {
+  string name = 1;
+  optional string edition = 2;
+  optional string position = 3;
+  // Maximum entries: 64.
+  repeated string sources = 4;
+  // Maximum entries: 256.
+  repeated string raw = 5;
 }
 
 message Identity {

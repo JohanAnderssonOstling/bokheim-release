@@ -1,43 +1,34 @@
+use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::Router;
-use flate2::read::MultiGzDecoder;
+use metadata_contract::{AuthorMetadata, AuthorityIdentifier, RichWorkMetadataMatch, SubjectHeading};
 use metadata_contract::{
-    AuthorMetadata, AuthorityIdentifier, Classification, ClassificationScheme, EditionIdentityMatch, EditionIdentityQuery, EditionIdentityResult, EditionTitleMatch, EvidenceScope, IdentityStatus, LookupStatus, RichIsbnMetadataResult,
-    RichWorkMetadataMatch, SnapshotDescription, SubjectHeading, MAX_EDITION_QUERIES_PER_REQUEST, MAX_ISBNS_PER_REQUEST, MAX_REQUEST_BYTES,
+    Classification, ClassificationScheme, EditionIdentityMatch, EditionIdentityQuery, EditionTitleMatch, EvidenceScope, IdentityStatus, LookupStatus, MAX_ISBNS_PER_REQUEST, MAX_REQUEST_BYTES, RichIsbnMetadataResult, SnapshotDescription,
 };
-use r2d2::{Pool, PooledConnection};
+use r2d2::Pool;
+use r2d2::PooledConnection;
 use r2d2_sqlite::SqliteConnectionManager;
-use rayon::prelude::*;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use serde::de::DeserializeOwned;
+#[cfg(feature = "builder")]
+use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OpenFlags, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+#[cfg(feature = "builder")]
+use std::time::SystemTime;
 
 const SCHEMA_VERSION: i64 = 1;
-const BUILDER_SCHEMA_VERSION: i64 = 11;
-const DESCRIPTION_SCHEMA_VERSION: i64 = 1;
-const DESCRIPTION_BUILDER_VERSION: i64 = 3;
 const MAX_TITLE_SUBSTRINGS_PER_QUERY: usize = 64;
 // Scheme 1 is reserved for legacy Dewey rows; readers ignore it.
 const LCC_SCHEME: i64 = 2;
-const MAX_NOTATION_BYTES: usize = 256;
-const MAX_DESCRIPTION_BYTES: usize = 16 * 1024;
-const OPEN_LIBRARY_CHECKPOINT_RECORDS: usize = 250_000;
-const IMPORT_CACHE_KIB: usize = 1_048_576;
-const DESCRIPTION_IMPORT_CACHE_KIB: usize = 131_072;
-const PIPELINE_PARSE_RECORDS: usize = 25_000;
-const PIPELINE_BUFFERED_BATCHES: usize = 1;
 const QUERY_CONCURRENCY: u32 = 4;
 
 // Check often enough to retain the query deadline without adding noticeable
@@ -46,17 +37,6 @@ const QUERY_CONCURRENCY: u32 = 4;
 const READ_CACHE_KIB: usize = 16_384;
 const READ_MMAP_BYTES: usize = 67_108_864;
 const BULK_EVIDENCE_IDS_PER_QUERY: usize = 30_000;
-
-#[derive(Clone)]
-pub(crate) struct Resolver {
-    state: Arc<ResolverState>,
-}
-struct ResolverState {
-    database: PathBuf,
-    pool: Pool<SqliteConnectionManager>,
-    description_pool: Option<Pool<SqliteConnectionManager>>,
-    snapshot: SnapshotDescription,
-}
 
 #[derive(Default)]
 struct EndpointMetrics {
@@ -83,87 +63,29 @@ fn poisoned<T>(error: std::sync::PoisonError<T>) -> MetadataError {
     error.to_string().into()
 }
 
-#[derive(Default, Deserialize)]
-struct EditionRecord {
-    key: String,
-    #[serde(default, deserialize_with = "deserialize_optional_description")]
-    description: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_string")]
-    title: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_string")]
-    subtitle: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_string")]
-    publish_date: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_string_array")]
-    publishers: Vec<String>,
-    #[serde(default, deserialize_with = "deserialize_key_references")]
-    works: Vec<KeyReference>,
-    #[serde(default, deserialize_with = "deserialize_key_references")]
-    authors: Vec<KeyReference>,
-    #[serde(default, deserialize_with = "deserialize_string_array")]
-    isbn_10: Vec<String>,
-    #[serde(default, deserialize_with = "deserialize_string_array")]
-    isbn_13: Vec<String>,
-    #[serde(default, deserialize_with = "deserialize_string_array")]
-    lc_classifications: Vec<String>,
-}
-
-#[derive(Default, Deserialize)]
-struct WorkRecord {
-    key: String,
-    #[serde(default, deserialize_with = "deserialize_optional_string")]
-    title: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_string")]
-    subtitle: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_description")]
-    description: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_work_author_references")]
-    authors: Vec<KeyReference>,
-    #[serde(default, deserialize_with = "deserialize_string_array")]
-    lc_classifications: Vec<String>,
-}
-
-#[derive(Default, Deserialize)]
-struct DescriptionWorkRecord {
-    key: String,
-    #[serde(default, deserialize_with = "deserialize_optional_description")]
-    description: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_string_array")]
-    subjects: Vec<String>,
-}
-
-#[derive(Default, Deserialize)]
-struct AuthorRecord {
-    key: String,
-    name: Option<String>,
-    #[serde(default)]
-    remote_ids: BTreeMap<String, serde_json::Value>,
-}
-
-#[derive(Deserialize)]
-struct KeyReference {
-    key: String,
-}
-
 mod query;
 
-pub(crate) use build::enrichment::{attach_authors, attach_rich_fields, classification_similarity_keys, load_embedded_work_descriptions, load_work_bisac_classifications, load_work_descriptions_from_table, lookup_one, sql_placeholders};
-pub use build::import::{import_description_snapshot, import_edition_descriptions, import_snapshot, import_subject_editions};
-pub(crate) use build::openlibrary::{
-    building_path, deserialize_key_references, deserialize_optional_description, deserialize_optional_string, deserialize_string_array, deserialize_work_author_references, dump_date, error, open_description_pool, open_library_id,
-    valid_dump_date, valid_open_library_description,
-};
+mod source;
+pub(crate) fn error(error: impl Into<MetadataError>) -> MetadataError {
+    error.into()
+}
+#[cfg(feature = "builder")]
+pub use build::import::{import_collections, import_description_snapshot, import_edition_descriptions, import_snapshot, import_snapshot_with_series, import_subject_editions};
+pub(crate) use source::{classification_similarity_keys, open_library_id, sql_placeholders};
+
 pub(crate) use query::query_connection;
 pub use serve::http::app;
 mod isbn;
 pub(crate) use isbn::Isbn13;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "builder"))]
 pub(crate) use build::authority_ingestion::ingest_wikidata_authorities;
 
+#[cfg(feature = "builder")]
 mod build;
 mod schema;
 mod snapshot;
-pub use build::{build_answers, build_answers_incremental, extend_edition_index, import_authorities, index_work_classifications, index_work_editions, index_work_search, reclassify_answers, BuildReport, EditionIndexReport};
+#[cfg(feature = "builder")]
+pub use build::{import_authorities, index_authorities, index_work_editions, index_work_search};
 mod serve;
 pub use serve::{MetadataService, WorkLookup};

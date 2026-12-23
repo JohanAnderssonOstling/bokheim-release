@@ -24,6 +24,7 @@ pub(crate) fn read_book_card_row(row: &rusqlite::Row<'_>, catalog: bool) -> rusq
         author: row.get::<_, Option<String>>("author")?.unwrap_or_default(),
         progress: row.get::<_, Option<f32>>("progress")?.unwrap_or_default(),
         downloaded: row.get("downloaded")?,
+        no_cover: row.get("no_cover")?,
         format_category: crate::browse::options::file_type_of(row.get("format")?),
         audiobook_duration_ms: duration_ms.map(u64::try_from).transpose().map_err(|e| invalid_integer_column(duration_column, e.to_string()))?,
         size_bytes: row.get::<_, Option<i64>>(size_column)?.map(u64::try_from).transpose().map_err(|error| invalid_integer_column(size_column, error.to_string()))?,

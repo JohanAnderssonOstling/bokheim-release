@@ -17,7 +17,7 @@ pub(super) fn load(connection: &Connection, catalog: bool, ids: &[i64]) -> Resul
     }
     let source = super::source::relations(catalog);
     let sql = format!(
-        "WITH {source} SELECT source_books.key,external,downloadable,title,subtitle,author,progress,format,added_at,size_bytes,downloaded,audiobook_duration_ms FROM json_each(:book_ids) selected CROSS JOIN source_books ON source_books.row_id=selected.value ORDER BY selected.key"
+        "WITH {source} SELECT source_books.key,external,downloadable,title,subtitle,author,progress,format,added_at,size_bytes,downloaded,no_cover,audiobook_duration_ms FROM json_each(:book_ids) selected CROSS JOIN source_books ON source_books.row_id=selected.value ORDER BY selected.key"
     );
     let book_ids = serde_json::to_string(ids)?;
     let mut statement = connection.prepare_cached(&sql)?;

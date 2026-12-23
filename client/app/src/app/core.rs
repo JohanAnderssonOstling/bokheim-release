@@ -150,9 +150,6 @@ impl AppBackend {
 mod library_client_lifecycle_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "../../tests/app/account/storage_tests.rs"]
-mod account_storage_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../../tests/app/quota/tests.rs"]
 pub(super) mod quota_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

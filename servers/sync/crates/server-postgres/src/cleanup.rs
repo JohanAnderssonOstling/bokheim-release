@@ -87,17 +87,11 @@ impl AssetApplication {
                         result
                     })
                 };
-                match result {
-                    Ok(result) if result.books + result.thumbnails + result.deduplicated_books > 0 => {
-                        tracing::info!(books = result.books, thumbnails = result.thumbnails, deduplicated_books = result.deduplicated_books, full_audit, "collected and consolidated assets")
+                if let Err(error) = result {
+                    if full_audit {
+                        audit.reset_after(Duration::from_secs(60));
                     }
-                    Ok(_) => {}
-                    Err(error) => {
-                        if full_audit {
-                            audit.reset_after(Duration::from_secs(60));
-                        }
-                        tracing::error!(%error, full_audit, "asset cleanup failed; will retry");
-                    }
+                    tracing::error!(%error, full_audit, "asset cleanup failed; will retry");
                 }
             }
         });

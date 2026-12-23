@@ -1,9 +1,9 @@
 -- Local thumbnail work.
 
--- name: thumbnail_local_format?
+-- name: pending_thumbnail_format?
 -- param: content_hash: &BookId
 SELECT b.format
-FROM book b
+FROM book b JOIN book_transfer transfer ON transfer.content_hash = b.content_hash AND transfer.cover_state = 'pending'
 WHERE b.content_hash = :content_hash
   AND b.deleted_at IS NULL
   AND EXISTS(
@@ -11,40 +11,10 @@ WHERE b.content_hash = :content_hash
     WHERE bd.book_row_id = b.row_id AND bd.deleted_at IS NULL AND d.deleted_at IS NULL
   );
 
--- name: thumbnail_has_remote ->
+-- name: thumbnail_without_cover!
 -- param: content_hash: &BookId
-SELECT EXISTS(SELECT 1 FROM book_transfer WHERE content_hash = :content_hash AND server_has_cover);
-
--- name: thumbnail_remote_presence_candidates?
--- param: after: Option<&BookId>
--- param: scope: Option<&str>
-SELECT b.content_hash FROM book b
-WHERE b.content_hash > COALESCE(:after,X'') AND b.deleted_at IS NULL
-  AND (:scope IS NULL OR b.content_hash IN (SELECT unhex(value) FROM json_each(:scope)))
-  AND EXISTS(
-    SELECT 1 FROM book_dir bd JOIN dir d ON d.id = bd.dir_id
-    WHERE bd.book_row_id = b.row_id AND bd.deleted_at IS NULL AND d.deleted_at IS NULL
-  )
-ORDER BY b.content_hash LIMIT 512;
-
--- name: thumbnail_set_result!
--- param: content_hash: &BookId
--- param: state: &str
-INSERT INTO book_transfer(content_hash, cover_state)
-SELECT content_hash, :state FROM book WHERE content_hash = :content_hash AND deleted_at IS NULL
-ON CONFLICT(content_hash) DO UPDATE SET cover_state = excluded.cover_state
-WHERE excluded.cover_state = 'ready' OR book_transfer.cover_state = 'pending';
-
--- name: thumbnail_discard!
--- param: content_hash: &BookId
-UPDATE book_transfer SET cover_state = NULL WHERE content_hash = :content_hash AND cover_state = 'pending';
-
--- name: thumbnail_request_missing!
--- param: content_hash: &BookId
-INSERT INTO book_transfer(content_hash, cover_state)
-SELECT content_hash, 'pending' FROM book WHERE content_hash = :content_hash AND deleted_at IS NULL
-ON CONFLICT(content_hash) DO UPDATE SET cover_state = 'pending'
-WHERE cover_state IS NULL OR cover_state = 'ready';
+-- The book itself has no cover: look one up from providers.
+UPDATE book_transfer SET cover_state = 'lookup' WHERE content_hash = :content_hash AND cover_state = 'pending';
 
 -- name: thumbnail_work_state?
 -- param: content_hash: &BookId

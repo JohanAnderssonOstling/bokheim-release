@@ -38,7 +38,7 @@ pub(super) async fn run(account: LibraryAccount, account_wake: watch::Sender<()>
             biased;
             result = activity.changed() => { if result.is_err() { return; } retry = 1; continue; },
             result = changed.changed() => { if result.is_err() { return; } retry = 1; continue; },
-            result = attempt => { if let Err(error) = result { log::debug!("Notification connection ended: {error}"); } },
+            _ = attempt => {},
         }
         tokio::select! {
             result = activity.changed() => { if result.is_err() { return; } retry = 1; continue; },

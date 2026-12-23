@@ -1,13 +1,13 @@
 //! The same installed/offline voice choices in a desktop popup and a mobile sheet.
 
-use ui_components::normal_button;
 use crate::shell::reader::ReaderView;
+use ui_components::normal_button;
 use ui_text::text;
 
 use super::{Narration, NarrationVoice, VoiceCatalog};
 use crate::settings::ReaderSettings;
 use gpui::prelude::*;
-use gpui::{Anchor, AnyElement, App, Context, Entity, FocusHandle, Focusable, Render, Subscription, WeakEntity, Window, div, px};
+use gpui::{Anchor, AnyElement, App, Context, Entity, FocusHandle, Focusable, Render, WeakEntity, Window, div, px};
 use gpui_component::{
     Disableable, IconName, WindowExt,
     popover::{Popover, PopoverState},
@@ -37,7 +37,6 @@ struct Picker {
     owner: WeakEntity<ReaderView>,
     device: bool,
     focus: FocusHandle,
-    _observe: Subscription,
     popover: Option<WeakEntity<PopoverState>>,
 }
 impl Picker {
@@ -46,20 +45,30 @@ impl Picker {
             if self.device { state.matching_voices(cx).into_iter().map(|voice| Item { choice: NarrationVoice::Device(voice.id), name: voice.name, language: voice.language, detail: voice.engine }).collect() } else { Vec::new() };
         #[cfg(not(target_arch = "wasm32"))]
         if !self.device && supports_languages(&state.languages) {
-            choices.push(Item { choice: NarrationVoice::Alba, name: text!(reader::alba).into(), language: "en".into(), detail: Some(text!(reader::scottish_english).into()) });
+            choices.push(Item { choice: NarrationVoice::Alba, name: text!(reader::alba).into(), language: "en".into(), detail: Some(text!(reader::scottish_female).into()) });
             #[cfg(not(target_os = "android"))]
-            choices.push(Item { choice: NarrationVoice::George, name: text!(reader::george).into(), language: "en".into(), detail: Some(text!(reader::british_english).into()) });
+            choices.push(Item { choice: NarrationVoice::George, name: text!(reader::george).into(), language: "en".into(), detail: Some(text!(reader::british_male).into()) });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.device {
+            choices.extend(reader_speech::model_catalogue().iter().filter(|model| model.matches_languages(&state.languages)).map(|model| Item {
+                choice: model.choice(),
+                name: model.name.clone(),
+                language: model.language.clone(),
+                detail: Some(format!("{} {}", model.accent, model.gender)),
+            }));
         }
         choices.sort_by_cached_key(Item::sort_key);
         choices
     }
 
     fn new(owner: &Entity<ReaderView>, popover: Option<WeakEntity<PopoverState>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let device = !matches!(owner.read(cx).tts.choice(cx), Some(NarrationVoice::Alba | NarrationVoice::George));
+        cx.observe_global::<VoiceCatalog>(|_, cx| cx.notify()).detach();
+        let state = &owner.read(cx).tts;
+        let device = matches!(state.choice(cx), Some(NarrationVoice::Device(_))) || (state.choice(cx).is_none() && !reader_speech::model_catalogue().iter().any(|model| model.matches_languages(&state.languages)));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let observe = cx.observe(owner, |_, _, cx| cx.notify());
-        Self { owner: owner.downgrade(), device, focus, _observe: observe, popover }
+        Self { owner: owner.downgrade(), device, focus, popover }
     }
 
     fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -71,6 +80,11 @@ impl Picker {
     }
 
     fn select(&mut self, item: &Item, cx: &mut Context<Self>) {
+        if let NarrationVoice::Model(id) = &item.choice
+            && !reader_speech::find_model(id).is_some_and(reader_speech::is_model_installed)
+        {
+            return;
+        }
         let Some(owner) = self.owner.upgrade() else { return };
         let language = owner.read(cx).tts.selection_language(&item.language);
         ReaderSettings::update(cx, |preferences| {
@@ -111,13 +125,31 @@ impl Render for Picker {
             .into_iter()
             .enumerate()
             .map(|(index, item)| {
-                let checked = item.is_selected(state, current.as_ref(), cx);
-                components::row(0.0).w_full().child(
-                    components::reader_voice_choice(("tts-voice-choice", index), item.name.clone(), item.detail.clone().map(Into::into), checked, theme)
-                        .debug_selector(move || format!("tts-voice-choice-{index}"))
-                        .tooltip(item.name.clone())
-                        .on_click(cx.listener(move |picker, _, _, cx| picker.select(&item, cx))),
-                )
+                let model = if let NarrationVoice::Model(id) = &item.choice { reader_speech::find_model(id) } else { None };
+                let missing = model.is_some_and(|model| !reader_speech::is_model_installed(model));
+                let checked = !missing && item.is_selected(state, current.as_ref(), cx);
+                let row = components::reader_voice_choice(("tts-voice-choice", index), item.name.clone(), item.detail.clone().map(Into::into), checked, theme)
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(move || format!("tts-voice-choice-{index}"))
+                    .tooltip(item.name.clone())
+                    .on_click(cx.listener(move |picker, _, _, cx| picker.select(&item, cx)));
+                let mut row = components::row(0.0).w_full().child(row);
+                if let Some(model) = model.filter(|_| missing) {
+                    let catalogue = VoiceCatalog::get(cx);
+                    if let Some(download) = catalogue.download.as_ref().filter(|download| download.id == model.id) {
+                        row = row
+                            .child(normal_button(("tts-download-progress", index)).label(format!("{}%", download.percent)).aria_label(format!(text!(reader::downloading_voice), name = model.name, percent = download.percent)).disabled(true));
+                    } else {
+                        row = row.child(
+                            components::icon_button(("tts-download-voice", index), format!(text!(reader::download_voice), name = model.name, size = (model.bytes + 999_999) / 1_000_000), components::download_glyph())
+                                .disabled(catalogue.download.is_some())
+                                .debug_selector(move || format!("tts-download-{}", model.id))
+                                .on_click(move |_, _, cx| VoiceCatalog::download(&model.id, cx)),
+                        );
+                    }
+                }
+                row
             })
             .collect::<Vec<_>>();
         let message = if self.device {
@@ -127,6 +159,7 @@ impl Render for Picker {
         } else {
             None
         };
+        let download_error = (!self.device).then(|| VoiceCatalog::get(cx).download_error.clone()).flatten();
         components::column(0.0)
             .key_context("TtsVoicePicker")
             .track_focus(&self.focus)
@@ -142,6 +175,8 @@ impl Render for Picker {
             }))
             .child(tabs)
             .child(div().id("tts-voice-list").flex_1().min_h_0().overflow_y_scroll().children(message.map(|text| components::caption_line(text, theme).p(px(12.0)))).children(rows))
+            .children(download_error.map(|message| components::supporting_text(message, theme).p(px(12.0))))
+            .when(!self.device, |view| view.child(normal_button("tts-voice-licenses").label(text!(reader::voice_licenses)).on_click(|_, window, cx| super::licenses::open(window, cx))))
             .when(self.device, |view| {
                 view.child(normal_button("tts-refresh-voices").label(text!(reader::refresh_local_voices)).disabled(loading).on_click(cx.listener(|_, _, _, cx| {
                     VoiceCatalog::reload(cx);
@@ -166,6 +201,8 @@ pub(super) fn button(choice: Option<&NarrationVoice>, compact: bool, cx: &mut Co
                 }
             },
         )
+    } else if let Some(NarrationVoice::Model(id)) = choice {
+        reader_speech::find_model(id).map_or_else(|| text!(common::bokheim).to_owned(), |model| model.name.clone())
     } else if choice == Some(&NarrationVoice::George) {
         text!(reader::george).to_owned()
     } else if choice == Some(&NarrationVoice::Alba) {

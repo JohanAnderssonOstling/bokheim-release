@@ -78,6 +78,11 @@ pub struct BookMetadata {
     /// Publication year, when known.
     pub year: Option<i32>,
     pub subjects: Vec<BookSubject>,
+    #[serde(default)]
+    pub collections: Vec<crate::BookCollection>,
+    /// First publication of the work, separate from this edition's year.
+    #[serde(default)]
+    pub first_publication_year: Option<i32>,
 }
 
 impl BookMetadata {

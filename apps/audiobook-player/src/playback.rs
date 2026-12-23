@@ -17,6 +17,9 @@ pub trait PlaybackHost: Sized + 'static {
     fn playback(&mut self) -> &mut Playback<Self::Source>;
     fn prepare_playback(&mut self, _cx: &mut Context<Self>) {}
     fn sync_playback(&mut self, _cx: &mut Context<Self>) {}
+    fn should_notify_playback(&mut self) -> bool {
+        true
+    }
 }
 
 enum Update {
@@ -240,7 +243,9 @@ impl<S: PlaybackSource> Playback<S> {
                             }
                             // Chapter limits apply after transport and content changes.
                             source.sync_playback(cx);
-                            cx.notify();
+                            if source.should_notify_playback() {
+                                cx.notify();
+                            }
                         }
                     })
                     .is_err()

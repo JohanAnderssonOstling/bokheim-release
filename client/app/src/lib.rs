@@ -11,7 +11,7 @@ pub(crate) mod hosting;
 pub use app::{API_SERVER_ORIGIN, METADATA_SERVER_ORIGIN, Url, api_server_url, metadata_server_url};
 pub use app::{APP_NAME, APP_NAME_LOWER};
 pub use app::{AccountSnapshot, AppClient, AppStartupState};
-pub use app::{AccountStatus, AppDataLocation, LibraryEntry, ServerBookStorageUsage, ServerLibraryStorageUsage};
+pub use app::{AccountStatus, AppDataLocation, LibraryEntry, ServerLibraryStorageUsage};
 pub type StartupError = Box<dyn std::error::Error + Send + Sync>;
 pub(crate) use library_management::account::AccountSession as DeviceAccountSession;
 pub use library_management::management::LocalLibraryStorageUsage;
@@ -32,7 +32,6 @@ pub fn init_logging() {
         .filter_module("zbus", log::LevelFilter::Warn)
         .filter_module("ashpd", log::LevelFilter::Warn)
         .init();
-    log::info!("Logging initialized");
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -4,6 +4,8 @@
 mod books_panel;
 mod browser_actions;
 mod cards;
+mod catalog_paging;
+mod catalog_sources;
 mod clipboard;
 mod controls;
 mod drag_drop;

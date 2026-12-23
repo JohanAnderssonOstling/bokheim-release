@@ -1,21 +1,19 @@
 //! Bounded subject evidence from already verified works, without a title search.
 use super::{
-    identity::identity_result,
     sibling_subjects,
     subject_identity::{self, Candidate},
 };
-use crate::build::identity::{load_classifications_by_ids, load_edition_authors, load_edition_isbns, load_edition_publishers};
-use crate::build::work_edition_index::EditionEvidence;
+use crate::source::editions::EditionEvidence;
+use crate::source::evidence::{load_classifications_by_ids, load_edition_authors, load_edition_isbns, load_edition_publishers};
 use crate::*;
 use metadata_contract::matching::{bibliographic_match_key, matching_author_count};
 use metadata_contract::subject_consensus::titles_compatible;
-use metadata_contract::{classification_consensus_notation, AuthoritySubjectMatch, SiblingSubjectSample};
+use metadata_contract::{classification_consensus_notation, AuthoritySubjectMatch, SiblingSubjectConsensus, SiblingSubjectSample};
 use rusqlite::params_from_iter;
 
 const MAX_CLASSIFIED_EDITIONS: usize = 32;
 const MAX_EXAMINED_EDITIONS: usize = 128;
 const PAGE_SIZE: usize = 16;
-const MAX_EDITION_REFERENCES: usize = 512;
 const MAX_PUBLICATION_CANDIDATES: usize = 128;
 const MIN_SAMPLED_OBSERVATIONS: usize = 8;
 pub(super) const MAX_WORKS: usize = 128;
@@ -58,7 +56,7 @@ fn load_candidates(c: &Connection, query: &EditionIdentityQuery, works: &Works<'
 }
 
 fn load_indexed_candidates(index: &Connection, query: &EditionIdentityQuery, works: &Works<'_>, references: &[(i64, i64)]) -> Result<BTreeMap<i64, Candidate>, MetadataError> {
-    let mut statement = index.prepare_cached("SELECT evidence FROM edition_lcc WHERE work_id=?1 AND edition_id=?2").map_err(error)?;
+    let mut statement = index.prepare_cached("SELECT evidence FROM work_editions.edition_lcc WHERE work_id=?1 AND edition_id=?2").map_err(error)?;
     let mut evidence = Vec::with_capacity(references.len());
     for &(work_id, edition_id) in references {
         let raw: Vec<u8> = statement.query_row(params![work_id, edition_id], |r| r.get(0)).map_err(error)?;
@@ -114,38 +112,18 @@ fn evaluate_candidates(query: &EditionIdentityQuery, works: &Works<'_>, evidence
     result
 }
 
-/// Older imports without a derived index must also have a finite probe budget.
-fn references(c: &Connection, works: &Works<'_>) -> Result<(Vec<(i64, i64)>, bool), MetadataError> {
-    let sql = format!("SELECT work_id,edition_id FROM edition WHERE edition_id>0 AND work_id IN ({}) ORDER BY work_id,edition_id LIMIT {}", sql_placeholders(works.len()), MAX_EDITION_REFERENCES + 1);
-    let mut statement = c.prepare_cached(&sql).map_err(error)?;
-    let mut rows = statement.query_map(params_from_iter(works.keys()), |r| Ok((r.get(0)?, r.get(1)?))).map_err(error)?.collect::<Result<Vec<_>, _>>().map_err(error)?;
-    let truncated = rows.len() > MAX_EDITION_REFERENCES;
-    rows.truncate(MAX_EDITION_REFERENCES);
-    Ok((rows, truncated))
-}
-
 /// Publisher/year identification is separate from the consensus sample.
 /// A year index bounds publisher reads; incomplete candidate sets abstain.
-pub(super) fn exact(c: &Connection, index: Option<&Connection>, query: &EditionIdentityQuery, records: &[AuthoritySubjectMatch], answers: &Pool<SqliteConnectionManager>) -> Result<Option<EditionIdentityResult>, MetadataError> {
+pub(super) fn exact(c: &Connection, query: &EditionIdentityQuery, records: &[AuthoritySubjectMatch], service: &MetadataService) -> Result<Option<EditionIdentityMatch>, MetadataError> {
     let Some(year) = query.book_year else { return Ok(None) };
     let publishers = query.publishers.iter().map(|value| bibliographic_match_key(value)).filter(|value| !value.is_empty()).collect::<BTreeSet<_>>();
     if publishers.is_empty() {
         return Ok(None);
     }
     let works = work_map(records);
-    let year_ids = if let Some(index) = index {
-        let sql = format!("SELECT edition_id FROM edition_year WHERE work_id IN ({}) AND book_year=? ORDER BY work_id,book_year,edition_id LIMIT {}", sql_placeholders(works.len()), MAX_PUBLICATION_CANDIDATES + 1);
+    let year_ids = {
+        let sql = format!("SELECT edition_id FROM work_editions.edition_year WHERE work_id IN ({}) AND book_year=? ORDER BY work_id,book_year,edition_id LIMIT {}", sql_placeholders(works.len()), MAX_PUBLICATION_CANDIDATES + 1);
         let values = works.keys().copied().chain([i64::from(year)]).collect::<Vec<_>>();
-        let mut statement = index.prepare_cached(&sql).map_err(error)?;
-        let ids = statement.query_map(params_from_iter(values), |r| r.get::<_, i64>(0)).map_err(error)?.collect::<Result<BTreeSet<_>, _>>().map_err(error)?;
-        ids
-    } else {
-        let (references, truncated) = references(c, &works)?;
-        if truncated || references.is_empty() {
-            return Ok(None);
-        }
-        let sql = format!("SELECT edition_id FROM edition_bibliography WHERE edition_id IN ({}) AND book_year=? LIMIT {}", sql_placeholders(references.len()), MAX_PUBLICATION_CANDIDATES + 1);
-        let values = references.into_iter().map(|(_, id)| id).chain([i64::from(year)]).collect::<Vec<_>>();
         let mut statement = c.prepare_cached(&sql).map_err(error)?;
         let ids = statement.query_map(params_from_iter(values), |r| r.get::<_, i64>(0)).map_err(error)?.collect::<Result<BTreeSet<_>, _>>().map_err(error)?;
         ids
@@ -160,53 +138,46 @@ pub(super) fn exact(c: &Connection, index: Option<&Connection>, query: &EditionI
     }
     let Some((_, _, _, mut matched)) = load_candidates(c, query, &works, &ids)?.into_values().next() else { return Ok(None) };
     if matched.classifications.is_empty() {
-        // Archived provider evidence may exist only in the prepared answer
-        // candidate. One point read preserves its exact-edition priority.
-        let answers = answers.get().map_err(error)?;
-        let raw: Option<Vec<u8>> = answers.query_row("SELECT classifications FROM edition_candidate WHERE edition_id=?1", [*ids.first().unwrap()], |r| r.get(0)).optional().map_err(error)?;
-        if let Some(raw) = raw {
-            let codes: Vec<Classification> = serde_json::from_slice(&raw).map_err(error)?;
-            matched.classifications = codes
-                .into_iter()
-                .filter(|code| code.source == EvidenceScope::ExactEdition && code.scheme == ClassificationScheme::LibraryOfCongress && classification_consensus_notation(code.scheme, &code.notation).is_some())
-                .collect();
+        let id = *ids.first().unwrap();
+        let mut codes = crate::source::identity::edition_classifications(c, id)?;
+        if codes.is_none() {
+            // Preserve the lowest-ISBN fallback and its unique-match requirement.
+            if !matched.canonical_isbn13.is_empty() {
+                let mut answers = service.enrich_rich_on(c, vec![matched.canonical_isbn13.clone()], false)?;
+                let answer = answers.remove(0);
+                if answer.matches.len() == 1 && crate::source::has_lcc(&answer) {
+                    codes = Some(answer.matches.into_iter().next().unwrap().classifications);
+                }
+            }
         }
+        matched.classifications = codes
+            .into_iter()
+            .flatten()
+            .filter(|code| code.source == EvidenceScope::ExactEdition && code.scheme == ClassificationScheme::LibraryOfCongress && classification_consensus_notation(code.scheme, &code.notation).is_some())
+            .collect();
     }
     if !matched.matched_publisher || !matched.matched_book_year || !titles_compatible(&query.title, &matched.full_title()) || matching_author_count(&query.authors, &matched.authors) == 0 || matched.classifications.is_empty() {
         return Ok(None);
     }
-    Ok(Some(identity_result(&query.query_id, IdentityStatus::Matched, Some(matched), vec![], false)))
+    Ok(Some(matched))
 }
 
-pub(super) fn resolve(c: &Connection, index: Option<&Connection>, query: &EditionIdentityQuery, records: &[AuthoritySubjectMatch]) -> Result<EditionIdentityResult, MetadataError> {
+pub(super) fn resolve(index: &Connection, query: &EditionIdentityQuery, records: &[AuthoritySubjectMatch]) -> Result<SiblingSubjectConsensus, MetadataError> {
     let works = work_map(records);
-    let (mut ids, mut truncated) = if let Some(index) = index {
-        let sql = format!("SELECT work_id,edition_id FROM edition_lcc WHERE work_id IN ({}) ORDER BY work_id,edition_id LIMIT {}", sql_placeholders(works.len()), MAX_EXAMINED_EDITIONS + 1);
+    let mut ids = {
+        let sql = format!("SELECT work_id,edition_id FROM work_editions.edition_lcc WHERE work_id IN ({}) ORDER BY work_id,edition_id LIMIT {}", sql_placeholders(works.len()), MAX_EXAMINED_EDITIONS + 1);
         let mut statement = index.prepare_cached(&sql).map_err(error)?;
         let rows = statement.query_map(params_from_iter(works.keys()), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).map_err(error)?.collect::<Result<Vec<_>, _>>().map_err(error)?;
-        (rows, false)
-    } else {
-        let (references, truncated) = references(c, &works)?;
-        if references.is_empty() {
-            return Ok(identity_result(&query.query_id, IdentityStatus::NoMatch, None, vec![], false));
-        }
-        let sql = format!("SELECT DISTINCT edition_id FROM edition_classification WHERE scheme=2 AND edition_id IN ({})", sql_placeholders(references.len()));
-        let mut statement = c.prepare_cached(&sql).map_err(error)?;
-        let classified = statement.query_map(params_from_iter(references.iter().map(|(_, id)| id)), |r| r.get::<_, i64>(0)).map_err(error)?.collect::<Result<BTreeSet<_>, _>>().map_err(error)?;
-        (references.into_iter().filter(|(_, id)| classified.contains(id)).collect(), truncated)
+        rows
     };
+    let mut truncated = false;
     truncated |= ids.len() > MAX_EXAMINED_EDITIONS;
     ids.truncate(MAX_EXAMINED_EDITIONS);
     let mut examined = 0;
     let mut candidates = Vec::new();
     let mut observations = BTreeSet::new();
     'pages: for page in ids.chunks(PAGE_SIZE) {
-        let mut loaded = if let Some(index) = index {
-            load_indexed_candidates(index, query, &works, page)?
-        } else {
-            let page_ids = page.iter().map(|(_, id)| *id).collect::<BTreeSet<_>>();
-            load_candidates(c, query, &works, &page_ids)?
-        };
+        let mut loaded = load_indexed_candidates(index, query, &works, page)?;
         let preceding = examined;
         examined += page.len();
         for (offset, (_, id)) in page.iter().enumerate() {
@@ -231,8 +202,5 @@ pub(super) fn resolve(c: &Connection, index: Option<&Connection>, query: &Editio
         consensus.used_highest_support_fallback = false;
     }
     consensus.sample = Some(SiblingSubjectSample { examined_editions: examined, classified_edition_limit: MAX_CLASSIFIED_EDITIONS, truncated });
-    tracing::debug!(works = works.len(), examined_editions = examined, classified_editions = consensus.classified_editions, truncated, "resolved work edition evidence");
-    let mut result = identity_result(&query.query_id, IdentityStatus::NoMatch, None, vec![], truncated);
-    result.sibling_subjects = Some(consensus);
-    Ok(result)
+    Ok(consensus)
 }

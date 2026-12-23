@@ -13,7 +13,7 @@ use std::sync::Arc;
 mod appearance;
 
 pub(crate) fn renderer_initial_config(window: &Window, cx: &App) -> RendererInitialConfig {
-    renderer_config(window, !ReaderSettings::preferences(cx).chrome_hidden, cx)
+    renderer_config(window, !ReaderSettings::preferences(cx).chrome_hidden && ReaderSettings::preferences(cx).sidebar_open, cx)
 }
 
 fn renderer_config(window: &Window, sidebar_visible: bool, cx: &App) -> RendererInitialConfig {
@@ -38,8 +38,9 @@ impl EpubDocument {
     pub(crate) fn new(title: &str, book: Arc<BookSource>, cjk_sample: Option<&'static str>, renderer: Entity<HtmlView>, window: &mut Window, cx: &mut App) -> Self {
         let font_picker = cx.new(|cx| super::font_picker::FontPicker::new(window, cx));
 
-        #[cfg(all(feature = "image-zoom", not(feature = "kobo")))]
-        let image_canvas = cx.new(|_| ui_components::InfiniteCanvas::new(0.1, 16.0));
+        #[cfg(feature = "image-zoom")]
+        // The image viewer sets the upper limit from each image's size.
+        let image_canvas = cx.new(|_| ui_components::InfiniteCanvas::new(1.0, 2.0));
         renderer.update(cx, |view, _| view.set_wheel_scroll_enabled(false));
         Self {
             document_title: title.to_owned(),
@@ -53,7 +54,7 @@ impl EpubDocument {
             swipe_preview: ui_components::SwipePreview::default(),
             page_turn: None,
             last_wheel_turn: None,
-            page_size: None,
+            page_bounds: None,
             font_picker,
             book,
             cjk_sample,
@@ -63,9 +64,11 @@ impl EpubDocument {
             word_click: Default::default(),
             footnote: None,
             image_preview: None,
+            image_load: Default::default(),
             image_backdrop: None,
             save_opened_image: false,
-            #[cfg(all(feature = "image-zoom", not(feature = "kobo")))]
+            pinch_scale: None,
+            #[cfg(feature = "image-zoom")]
             image_canvas,
         }
     }
@@ -74,18 +77,18 @@ impl EpubDocument {
 impl ReaderView {
     /// Standalone articles share the reader and native caches across navigation.
     pub(crate) fn replace_document(&mut self, locator: BookLocator, title: String, prepared: PreparedText, window: &mut Window, cx: &mut Context<Self>) -> Result<PreparedText, html::Error> {
-        let PreparedText { book, cjk_sample, renderer: preparation } = prepared;
+        let PreparedText { book, cjk_sample, renderer: preparation, .. } = prepared;
         if self.document.is_durable() || !book.is_transient() {
             return Err("document replacement requires a standalone reader".into());
         }
         let renderer = &self.document.epub().renderer;
         let previous = renderer.update(cx, |view, cx| view.replace_document(preparation, cx))?;
-        #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+        #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
         {
             self.close_tts_dock(cx);
             self.tts = Self::document_narration(book.languages(), cx);
         }
-        let previous = PreparedText { book: self.document.epub().book.clone(), cjk_sample: self.document.epub().cjk_sample, renderer: previous };
+        let previous = PreparedText { book: self.document.epub().book.clone(), cjk_sample: self.document.epub().cjk_sample, renderer: previous, search_hit: None };
         self.locator = locator;
         self.title = title.clone();
         self.document.epub_mut().document_title = title;

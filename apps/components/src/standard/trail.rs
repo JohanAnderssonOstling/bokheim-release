@@ -1,8 +1,8 @@
 //! Folding a trail of crumbs — a folder path, a subject path — to one line.
 //!
-//! Crumbs are folded whole into a single "…", never cut: a crumb with an
-//! ellipsis in it names nothing, and one "…" says plainly that something
-//! is left out.
+//! Middle crumbs are folded whole into a single "…". Only when that is not
+//! enough is the last crumb shortened with a trailing "…"; the first is never
+//! folded or shortened.
 
 use std::ops::Range;
 
@@ -32,11 +32,16 @@ pub fn folded_trail(id: impl Into<ElementId>, crumbs: Vec<AnyElement>, separator
 }
 
 impl FoldedTrail {
-    /// When even the widest fold does not fit, clip the start rather than the
-    /// end, so the last crumb stays in view.
+    /// When even a fully shortened trail does not fit, clip the start rather
+    /// than the end, so the last crumb stays in view.
     pub fn keep_end(mut self) -> Self {
         self.keep_end = true;
         self
+    }
+
+    fn crumbs_in_row(&self) -> usize {
+        let count = self.crumbs.len();
+        if count > 1 { count - 1 } else { count }
     }
 }
 
@@ -59,7 +64,10 @@ impl Element for FoldedTrail {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, Self::RequestLayoutState) {
-        let children = self.crumbs.iter_mut().chain(self.separators.iter_mut()).map(|child| child.request_layout(window, cx)).collect::<Vec<_>>();
+        // A last crumb that is not also the first is laid out on its own in
+        // prepaint, where it can be shortened to the width that is left.
+        let in_row = self.crumbs_in_row();
+        let children = self.crumbs[..in_row].iter_mut().chain(self.separators.iter_mut()).map(|child| child.request_layout(window, cx)).collect::<Vec<_>>();
         let mut style = Style::default();
         style.refine(&self.style);
         (window.request_layout(style, children.iter().copied(), cx), children)
@@ -67,20 +75,31 @@ impl Element for FoldedTrail {
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, children: &mut Self::RequestLayoutState, window: &mut Window, cx: &mut App) -> Self::PrepaintState {
         let count = self.crumbs.len();
-        let crumbs = children[..count].iter().map(|id| window.layout_bounds(*id)).collect::<Vec<_>>();
-        let separators = children[count..].iter().map(|id| window.layout_bounds(*id)).collect::<Vec<_>>();
+        let in_row = self.crumbs_in_row();
+        let crumbs = children[..in_row].iter().map(|id| window.layout_bounds(*id)).collect::<Vec<_>>();
+        let separators = children[in_row..].iter().map(|id| window.layout_bounds(*id)).collect::<Vec<_>>();
         let separator_width = separators.first().map_or(Pixels::ZERO, |separator| separator.size.width);
+        let max_content = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
         // The fold's width does not depend on the run it stands for. Measured
         // in a namespace of its own, so its ids are not the drawn fold's.
         let mut measured = (self.fold)(0..0);
-        let fold_width = window.with_element_namespace("measure", |window| measured.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx)).width;
-        let width = |folded: &Range<usize>| {
+        let fold_width = window.with_element_namespace("measure", |window| measured.layout_as_root(max_content, window, cx)).width;
+        let mut last = (in_row < count).then(|| self.crumbs[in_row].layout_as_root(max_content, window, cx));
+        let mut widths = crumbs.iter().map(|crumb| crumb.size.width).chain(last.map(|last| last.width)).collect::<Vec<_>>();
+        let width = |widths: &[Pixels], folded: &Range<usize>| {
             let items = folded_trail_items(count, folded);
-            let shown = items.clone().map(|item| item.map_or(fold_width, |index| crumbs[index].size.width)).sum::<Pixels>();
+            let shown = items.clone().map(|item| item.map_or(fold_width, |index| widths[index])).sum::<Pixels>();
             shown + separator_width * items.count().saturating_sub(1) as f32
         };
-        let folded = fold_trail(count, |folded| width(folded) <= bounds.size.width).unwrap_or(0..0);
-        let shown_width = width(&folded);
+        let folded = fold_trail(count, |folded| width(&widths, folded) <= bounds.size.width).unwrap_or(0..0);
+        // What folding leaves over comes off the end of the last crumb.
+        let overflow = width(&widths, &folded) - bounds.size.width;
+        if let Some(natural) = last.filter(|_| overflow > Pixels::ZERO) {
+            let shortened = self.crumbs[in_row].layout_as_root(size(AvailableSpace::Definite((natural.width - overflow).max(Pixels::ZERO)), AvailableSpace::MaxContent), window, cx);
+            widths[in_row] = shortened.width;
+            last = Some(shortened);
+        }
+        let shown_width = width(&widths, &folded);
         let mut x = if self.keep_end && shown_width > bounds.size.width { bounds.right() - shown_width } else { bounds.left() };
         let items = folded_trail_items(count, &folded).collect::<Vec<_>>();
         let mut fold = None;
@@ -92,9 +111,14 @@ impl Element for FoldedTrail {
                     x += separator_width;
                 }
                 match item {
+                    Some(index) if index == in_row => {
+                        let height = last.map_or(Pixels::ZERO, |last| last.height);
+                        self.crumbs[index].prepaint_at(point(x, bounds.top() + (bounds.size.height - height) / 2.0), window, cx);
+                        x += widths[index];
+                    }
                     Some(index) => {
                         window.with_element_offset(point(x - crumbs[index].origin.x, Pixels::ZERO), |window| self.crumbs[index].prepaint(window, cx));
-                        x += crumbs[index].size.width;
+                        x += widths[index];
                     }
                     None => {
                         let mut element = (self.fold)(folded.clone());
@@ -139,17 +163,18 @@ impl IntoElement for FoldedTrail {
 /// The crumbs to fold so the trail fits, by `fits`: `None` when it fits whole.
 ///
 /// Folding starts with the crumb nearest the middle and widens outwards,
-/// alternating, so what is folded stays one run. The first crumb goes only
-/// once everything between it and the last is folded. The last is never
-/// folded: it is where the trail leads. When even that does not fit, the
-/// widest fold is returned and the trail is clipped.
+/// alternating, so what is folded stays one run. The first and last crumbs
+/// are never folded: one is where the trail starts, the other where it leads.
+/// When even that does not fit, the widest fold is returned and the trail
+/// shortens its last crumb.
 pub fn fold_trail(count: usize, mut fits: impl FnMut(&Range<usize>) -> bool) -> Option<Range<usize>> {
-    if count < 2 || fits(&(0..0)) {
+    if count < 3 || fits(&(0..0)) {
         return None;
     }
+    let middle = count - 2;
     let mut folded = 0..0;
-    for taken in 1..count {
-        let start = (count - taken) / 2;
+    for taken in 1..=middle {
+        let start = 1 + (middle - taken) / 2;
         folded = start..start + taken;
         if fits(&folded) {
             break;

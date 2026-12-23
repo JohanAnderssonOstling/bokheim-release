@@ -17,7 +17,7 @@ pub(crate) use library_database::NativeBookSnapshot;
 use library_files::AssetStore;
 pub(crate) use library_model::BookUploadIntent;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use library_model::{BlobKind, DownloadProgress};
+pub(crate) use library_model::DownloadProgress;
 #[cfg(not(target_arch = "wasm32"))]
 use library_services::events::DownloadAttempt;
 
@@ -56,16 +56,8 @@ impl LibraryResources {
             return Ok(());
         }
         let replacement = BookUploadIntent { byte_checksum: Some(checksum), size_bytes: size, ..intent.clone() };
-        if self
-            .database
-            .run({
-                let previous = intent.clone();
-                move |database| database.refresh_book_upload(previous, replacement)
-            })
-            .await?
-        {
-            log::info!("refreshed obsolete first upload for {}", intent.book_id);
-        }
+        let previous = intent.clone();
+        self.database.run(move |database| database.refresh_book_upload(previous, replacement)).await?;
         Ok(())
     }
 
@@ -138,7 +130,7 @@ impl LibraryResources {
         let response = self.http_client.get(endpoint).bearer_auth(session.token()).send().await?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             let owned_hash = *book_id;
-            self.database.run(move |database| database.forget_remote_asset(BlobKind::Book, &owned_hash)).await?;
+            self.database.run(move |database| database.forget_remote_book(&owned_hash)).await?;
             return Ok(());
         }
         let response = crate::transfers::validate_streaming_asset_response(response).map_err(asset_error)?;
@@ -175,7 +167,7 @@ impl LibraryResources {
         let destination = destination.finish_book().await?;
         if destination.byte_checksum() != checksum {
             let owned_hash = *book_id;
-            self.database.run(move |database| database.forget_remote_asset(BlobKind::Book, &owned_hash)).await?;
+            self.database.run(move |database| database.forget_remote_book(&owned_hash)).await?;
             return Err(LibraryError::from("download checksum does not match"));
         }
         let assets = assets.clone();

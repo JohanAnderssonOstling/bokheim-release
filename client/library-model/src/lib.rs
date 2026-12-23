@@ -22,8 +22,6 @@ pub const ROOT_DIR_ID: DirId = uuid::Uuid::nil();
 mod placement;
 pub use placement::{BookContent, BookPlacement, BookUploadIntent, CloudQuotaBook, CopiedFileContent, ObservedBookContent, PublishedStagedBook, RelativeBookPath, RelativeDirPath};
 
-mod transfer;
-pub use transfer::{BlobKey, BlobKind};
 
 mod download;
 mod hierarchy;

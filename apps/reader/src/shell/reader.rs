@@ -9,7 +9,7 @@ use super::screenshot::Screenshot;
 use super::sidebar::panel::{SidebarPanel, SidebarQueryChanged};
 use crate::comic::ComicDocument;
 use crate::epub::EpubDocument;
-use crate::settings::{ReaderSettings, SidebarTab};
+use crate::settings::{ListTab, ReaderSettings, SidebarTab};
 use book_content::BookToc;
 use book_model::{AnnotationAnchor, BookLocation, BookTocEntry};
 use gpui::prelude::*;
@@ -34,9 +34,9 @@ mod events;
 mod search;
 mod selection;
 pub(crate) mod toc;
-#[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+#[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
 mod tts;
-#[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+#[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
 pub(crate) use tts::ReadingSource;
 
 pub(crate) enum Document {
@@ -91,7 +91,7 @@ pub struct ReaderView {
     pub(crate) bookmark_panel: Entity<SidebarPanel>,
     pub(crate) search: search::SearchState,
     pub(crate) search_panel: Entity<SidebarPanel>,
-    #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+    #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
     pub(crate) tts: audiobook_player::Playback<super::tts::Narration>,
     pub(crate) close_reader: crate::CloseReader,
     _subscriptions: Vec<Subscription>,
@@ -111,7 +111,7 @@ impl Render for ReaderView {
         let active_tab = self.sidebar_visible(window).then(|| self.sidebar_tab());
         let sidebar_visible = active_tab.is_some();
         // Reopening a saved Search tab initializes the engine before drawing.
-        if active_tab == Some(SidebarTab::Search) {
+        if active_tab == Some(SidebarTab::List(ListTab::Search)) {
             self.open_search(cx);
         }
         let mut document = match self.document {
@@ -120,14 +120,14 @@ impl Render for ReaderView {
             Document::Comic(_) => self.comic_render_document(sidebar_visible, window, cx),
         };
         document.document = self.document_overlays(document.document, window, cx);
-        #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+        #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
         let dock = self.controls.narration_dock_open.then(|| super::tts::dock::render(&self.tts, components::uses_mobile_reader_controls(window), theme, cx));
-        #[cfg(not(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32")))))]
+        #[cfg(not(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32"))))]
         let dock = None;
         let sidebar = active_tab.map(|active| {
-            let body = match (self.sidebar_panel(active), active) {
-                (Some(panel), _) => panel.clone().into_any_element(),
-                (None, SidebarTab::Description) => {
+            let body = match active {
+                SidebarTab::List(tab) => self.sidebar_panel(tab).clone().into_any_element(),
+                SidebarTab::Description => {
                     let content = match &self.description {
                         Some(Ok(Some(description))) => description.render(theme, cx).into_any_element(),
                         Some(Ok(None)) => components::muted_line(text!(browse::no_description_available), theme).into_any_element(),
@@ -139,12 +139,11 @@ impl Render for ReaderView {
                     };
                     components::full_width_column(0.0).min_h_0().p(gpui::px(components::SPACE_MD)).child(content).overflow_y_scrollbar().into_any_element()
                 }
-                (None, SidebarTab::Settings) => match &self.document {
+                SidebarTab::Settings => match &self.document {
                     Document::Epub(_) => self.render_settings_panel(window, cx),
                     Document::Pdf(_) => self.render_settings(window, cx),
                     Document::Comic(comic) => comic.update(cx, |document, cx| document.render_settings(window, cx)),
                 },
-                _ => unreachable!("List tabs have a sidebar panel"),
             };
             self.render_sidebar(body, theme, window, cx)
         });
@@ -162,20 +161,19 @@ impl Render for ReaderView {
 }
 
 impl ReaderView {
-    pub(crate) fn sidebar_panel(&self, tab: SidebarTab) -> Option<&Entity<SidebarPanel>> {
+    pub(crate) fn sidebar_panel(&self, tab: ListTab) -> &Entity<SidebarPanel> {
         match tab {
-            SidebarTab::Contents => Some(&self.contents),
-            SidebarTab::Notes => Some(&self.notes_panel),
-            SidebarTab::Bookmarks => Some(&self.bookmark_panel),
-            SidebarTab::Search => Some(&self.search_panel),
-            SidebarTab::Settings | SidebarTab::Description => None,
+            ListTab::Contents => &self.contents,
+            ListTab::Notes => &self.notes_panel,
+            ListTab::Bookmarks => &self.bookmark_panel,
+            ListTab::Search => &self.search_panel,
         }
     }
 
     fn document_overlays(&mut self, mut body: Stateful<Div>, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let selection_visible = self.dictionary.is_none() && self.context_sheet.is_none();
-        let actions = if selection_visible && matches!(&self.document, Document::Epub(document) if document.touch_selection.active) { self.selection_context_actions(true, cx) } else { super::context_sheet::ContextActions::default() };
-        let (toolbar_size, _) = actions.toolbar_layout(window, cx);
+        let actions = if selection_visible && matches!(&self.document, Document::Epub(document) if document.touch_selection.active) { self.selection_context_actions(components::uses_mobile_reader_controls(window), cx) } else { super::context_sheet::ContextActions::default() };
+        let toolbar_size = actions.toolbar_layout(window, cx).0;
         if let Document::Epub(document) = &mut self.document
             && let Some(mut handles) = document.render_selection_handles(selection_visible, toolbar_size, window, cx)
         {
@@ -186,7 +184,7 @@ impl ReaderView {
         }
         body = body.children(self.render_annotation_popup(window, cx));
         if let Document::Epub(document) = &self.document {
-            body = body.children(document.render_footnote(cx)).children(document.render_image_preview(&cx.entity(), window));
+            body = body.children(document.render_footnote(cx)).children(document.render_image_preview(&cx.entity(), window, cx));
         }
         body
     }
@@ -237,10 +235,10 @@ impl ReaderView {
         }));
         match &document {
             Document::Epub(document) => {
-                #[cfg(all(feature = "image-zoom", not(feature = "kobo")))]
+                #[cfg(feature = "image-zoom")]
                 cx.observe(&document.image_canvas, |_, _, cx| cx.notify()).detach();
                 subscriptions.push(cx.subscribe_in(&document.renderer, window, |reader, _, event, window, cx| reader.handle_renderer_event(event, window, cx)));
-                subscriptions.push(cx.subscribe_in(&document.renderer, window, |reader, _, event: &DocumentTap, window, cx| reader.handle_document_tap(event.position, window, cx)));
+                subscriptions.push(cx.subscribe_in(&document.renderer, window, |reader, _, event: &DocumentTap, window, cx| reader.handle_document_tap(event.position, event.image_coverage, window, cx)));
             }
             Document::Pdf(document) => {
                 subscriptions.push(cx.subscribe_in(document, window, |reader, _, event, _, cx| reader.handle_pdf_event(event, cx)));
@@ -253,7 +251,7 @@ impl ReaderView {
             if let Document::Pdf(document) = &reader.document {
                 document.update(cx, crate::pdf::state::apply_preferences);
             }
-            #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+            #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
             if reader.tts.is_active() {
                 reader.refresh_tts_voice(cx);
             }
@@ -268,7 +266,7 @@ impl ReaderView {
             }
         })
         .detach();
-        #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+        #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
         let tts =Self::document_narration(
             match &document {
                 Document::Epub(document) => document.book.languages(),
@@ -277,7 +275,7 @@ impl ReaderView {
             cx,
         );
         let annotations = AnnotationController::new(AnnotationSession::new(library.clone(), locator.book_id()));
-        let contents = SidebarPanel::new(SidebarTab::Contents, window, cx);
+        let contents = SidebarPanel::new(ListTab::Contents, window, cx);
         let mut toc = TocState::default();
         match &document {
             Document::Epub(document) => toc.cfi = document.book.cfi.clone(),
@@ -300,7 +298,7 @@ impl ReaderView {
             }
             Document::Pdf(_) => {}
         }
-        let search_panel = SidebarPanel::new(SidebarTab::Search, window, cx);
+        let search_panel = SidebarPanel::new(ListTab::Search, window, cx);
         subscriptions.push(cx.subscribe(&search_panel, |reader, _, event: &SidebarQueryChanged, cx| reader.queue_search(event.0.clone(), cx)));
         if cfg!(feature = "kobo") && matches!(document, Document::Epub(_)) {
             search_panel.update(cx, |panel, cx| panel.set_placeholder(text!(reader::search_current_chapter), window, cx));
@@ -323,11 +321,11 @@ impl ReaderView {
             contents,
             toc_load: None,
             description: None,
-            notes_panel: SidebarPanel::new(SidebarTab::Notes, window, cx),
-            bookmark_panel: SidebarPanel::new(SidebarTab::Bookmarks, window, cx),
+            notes_panel: SidebarPanel::new(ListTab::Notes, window, cx),
+            bookmark_panel: SidebarPanel::new(ListTab::Bookmarks, window, cx),
             search: Default::default(),
             search_panel,
-            #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+            #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
             tts,
             close_reader,
             _subscriptions: subscriptions,
@@ -403,7 +401,7 @@ impl ReaderView {
         Ok(())
     }
 
-    #[cfg(not(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32")))))]
+    #[cfg(not(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32"))))]
     pub fn toggle_narration(&mut self, _: &mut Context<Self>) -> bool {
         false
     }
@@ -444,7 +442,10 @@ impl ReaderView {
             return true;
         }
         if self.sidebar_visible(window) {
-            let cleared = self.sidebar_panel(self.sidebar_tab()).is_some_and(|panel| panel.update(cx, |panel, cx| panel.clear_filter(window, cx)));
+            let cleared = match self.sidebar_tab() {
+                SidebarTab::List(tab) => self.sidebar_panel(tab).update(cx, |panel, cx| panel.clear_filter(window, cx)),
+                SidebarTab::Description | SidebarTab::Settings => false,
+            };
             if cleared {
                 return true;
             }

@@ -1,4 +1,5 @@
-use crate::{error, MetadataError, MetadataService, Pool, QueryConnection, SqliteConnectionManager};
+use crate::{error, Pool, QueryConnection, SqliteConnectionManager};
+use crate::{MetadataError, MetadataService};
 pub(crate) fn query_connection(pool: &Pool<SqliteConnectionManager>) -> Result<QueryConnection, MetadataError> {
     pool.get().map_err(error)
 }

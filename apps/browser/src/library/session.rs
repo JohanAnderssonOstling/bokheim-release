@@ -1,7 +1,7 @@
 //! Persistent pages owned by one library session.
 
-use ui_components::ContentLayout as _;
 use ui_components as components;
+use ui_components::ContentLayout as _;
 
 use ui_text::text;
 
@@ -190,6 +190,7 @@ impl LibrarySession {
     fn open_subject_path(&mut self, path: Vec<BrowsePathSegment>, cx: &mut Context<Self>) {
         let (route, kind) = match path.first().map(|segment| segment.id) {
             Some(BrowseLocation::Catalog(_)) => (LibraryRoute::Catalog, BrowseKind::Catalog),
+            Some(BrowseLocation::Collection(_)) => (LibraryRoute::Collections, BrowseKind::Collection),
             _ => (LibraryRoute::Subjects, BrowseKind::Subject),
         };
         cx.emit(route);
@@ -272,6 +273,7 @@ impl Render for LibrarySession {
         let busy_label = match self.library.backend().book_file_activity().busy_reason() {
             Some(LibraryBusyReason::MovingLibrary) => Some(text!(browse::moving_library)),
             Some(LibraryBusyReason::RecoveringLibrary) => Some(text!(common::library_folder_unavailable_reconnect_its_drive_or_choose_another_library)),
+            Some(LibraryBusyReason::ConnectingToComputer) => Some(text!(device::finishing_current_operations)),
             _ => None,
         };
         if let Some(label) = busy_label {

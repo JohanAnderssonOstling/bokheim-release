@@ -39,11 +39,12 @@ pub enum LibraryBusyReason {
     SavingBooks,
     MovingLibrary,
     RecoveringLibrary,
+    ConnectingToComputer,
 }
 
 impl LibraryBusyReason {
     pub const fn blocks_ui(self) -> bool {
-        matches!(self, Self::MovingLibrary | Self::RecoveringLibrary)
+        matches!(self, Self::MovingLibrary | Self::RecoveringLibrary | Self::ConnectingToComputer)
     }
 }
 
@@ -136,6 +137,12 @@ pub enum LibraryUpdate {
     /// A catalog import started or finished in this library.
     CatalogImportsChanged,
     Scanning(bool),
+    /// The scan stopped before every book could be registered.
+    ScanFailed {
+        failure: Option<operation_failure::Failure>,
+        /// A location with no available storage, when confirmed by the host.
+        full_storage_path: Option<String>,
+    },
     /// Foreground restrictions or background download activity changed.
     BookFileActivity(BookFileActivity),
     /// Durable sync progress changed after a completed exchange.
@@ -180,8 +187,6 @@ pub enum BrowseChipSort {
     TitleDescending,
     Size,
     SizeDescending,
-    /// Home's existing shelf order, offered only by Home.
-    DefaultOrder,
 }
 
 impl BrowseChipSort {
@@ -212,8 +217,6 @@ pub enum BrowseBookSort {
     SizeDescending,
     Progress,
     ProgressDescending,
-    /// Home's existing activity order, offered only by Home.
-    DefaultOrder,
 }
 
 impl BrowseBookSort {
@@ -224,19 +227,22 @@ impl BrowseBookSort {
 /// a shelf of Home, a route in the public-domain catalog's subject hierarchy, an
 /// or an author of the catalog's books.
 /// `Author(None)` is the author index, every credited name, and
-/// `CatalogAuthor(None)` the catalog's; `Home(None)` is Home itself, its
-/// shelves. An author or a shelf holds books and nothing below them.
+/// `CatalogAuthor(None)` the catalog's. An author or a shelf holds books and
+/// nothing below them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BrowseLocation {
     Folder(DirId),
     Subject(i64),
     Author(Option<AuthorId>),
-    Home(Option<HomeShelf>),
+    Home(HomeShelf),
     Books,
     Notebook,
     Catalog(i64),
     CatalogAuthor(Option<AuthorId>),
+    /// A page supplied by a saved remote catalog.
+    RemoteCatalog(CardKey),
     TextSearch,
+    Collection(Option<book_model::CollectionId>),
 }
 
 impl BrowseLocation {
@@ -271,19 +277,28 @@ impl std::fmt::Display for BrowseLocation {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Books => write!(formatter, "books:"),
+            Self::Collection(None) => write!(formatter, "collection:"),
+            Self::Collection(Some(id)) => write!(formatter, "collection:{id}"),
             Self::Notebook => write!(formatter, "notebook"),
             Self::TextSearch => write!(formatter, "text-search"),
             Self::Folder(id) => write!(formatter, "folder:{id}"),
             Self::Subject(route) => write!(formatter, "subject:{route}"),
             Self::Author(None) => write!(formatter, "author:"),
             Self::Author(Some(id)) => write!(formatter, "author:{id}"),
-            Self::Home(None) => write!(formatter, "home:"),
-            Self::Home(Some(shelf)) => write!(formatter, "home:{}", shelf.slug()),
+            Self::Home(shelf) => write!(formatter, "home:{}", shelf.slug()),
             Self::Catalog(route) => write!(formatter, "catalog:{route}"),
+            Self::RemoteCatalog(key) => write!(formatter, "remote-catalog:{key}"),
             Self::CatalogAuthor(None) => write!(formatter, "catalog-author:"),
             Self::CatalogAuthor(Some(id)) => write!(formatter, "catalog-author:{id}"),
         }
     }
+}
+
+/// A feed page turn within the current catalog location.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BrowsePageDirection {
+    Previous,
+    Next,
 }
 
 /// One directly browsable child returned by a library hierarchy query.
@@ -291,6 +306,9 @@ impl std::fmt::Display for BrowseLocation {
 pub struct BrowseRow {
     /// Labels and paths are display data.
     pub id: BrowseLocation,
+    /// Pagination links replace the current page without adding a breadcrumb.
+    #[serde(default)]
+    pub page_turn: Option<BrowsePageDirection>,
     pub name: String,
     /// Parent hierarchy for scoped search results; absent for direct children.
     pub path: Option<String>,
@@ -397,9 +415,8 @@ pub struct Dir {
     pub downloaded_book_count: usize,
 }
 
-/// Where a card's book is, which decides what it offers: a library book is
-/// opened, read and downloaded; hosted catalog books are added to the
-/// library, while external catalog entries open their source page.
+/// The source of a book card. Library books open directly. Catalog books
+/// are imported before reading, or open a source page when no file is offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BookSource {
     Library {
@@ -410,10 +427,9 @@ pub enum BookSource {
     Catalog {
         book_id: BookId,
     },
-    /// A catalog entry whose book stays on the source's website.
-    /// Its opaque entry key identifies metadata, never a downloaded file.
-    /// `downloadable` when the source offers the audiobook as an archive,
-    /// which adding the entry downloads into the library.
+    /// An external catalog entry, including OPDS publications.
+    /// The entry key identifies source metadata, not downloaded content.
+    /// `downloadable` is true when a supported file is available.
     ExternalCatalog {
         entry: CardKey,
         downloadable: bool,
@@ -431,6 +447,10 @@ pub struct BookCardRow {
     pub author: String,
     pub progress: f32,
     pub downloaded: bool,
+    /// The library has confirmed the book has no artwork, so its card draws
+    /// generated art without first looking for a thumbnail.
+    #[serde(default)]
+    pub no_cover: bool,
     /// Canonical broad format used by filters, facets, and cover chips.
     pub format_category: LibraryFileTypeFilter,
     pub audiobook_duration_ms: Option<u64>,

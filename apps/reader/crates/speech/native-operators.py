@@ -5,6 +5,7 @@ from collections import defaultdict
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import tempfile
 
 
@@ -92,7 +93,16 @@ def generate(models, destination, voice=None):
         converted = Path(name).with_suffix(".ort")
         optimized = destination / "models" / converted
         optimized.parent.mkdir(parents=True, exist_ok=True)
+        decoder_window = None
         with tempfile.TemporaryDirectory(dir=destination) as temporary:
+            conversion_source = path
+            if Path(name).parts[0] == "alba":
+                model = onnx.load(str(path), load_external_data=False)
+                decoder_window = runpy.run_path(str(Path(__file__).with_name("alba_decoder.py")))["window_decoder"](model)
+                collect(model.graph)
+                conversion_source = Path(temporary) / "windowed.onnx"
+                onnx.save(model, conversion_source)
+                del model
             staged = Path(temporary) / "optimized.ort"
             options = ort.SessionOptions()
             options.intra_op_num_threads = 1
@@ -101,7 +111,7 @@ def generate(models, destination, voice=None):
             options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             options.optimized_model_filepath = str(staged)
             options.add_session_config_entry("session.save_model_format", "ORT")
-            session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"],
+            session = ort.InferenceSession(str(conversion_source), options, providers=["CPUExecutionProvider"],
                                            disabled_optimizers=["NchwcTransformer"])
             if (session.get_modelmeta().custom_metadata_map != metadata
                     or [value.name for value in session.get_inputs()] != inputs
@@ -124,6 +134,8 @@ def generate(models, destination, voice=None):
         evidence["converted_models"][str(converted)] = {
             "sha256": checksum, "source": name, "source_bytes": path.stat().st_size,
             "bytes": optimized.stat().st_size, "metadata": metadata, "inputs": inputs, "outputs": outputs}
+        if decoder_window is not None:
+            evidence["converted_models"][str(converted)]["decoder_window"] = decoder_window
     # These runtime-wide switches are enabled by build_native.py. Refuse new
     # pinned models that need them instead of silently producing a broken build.
     unsupported = {name for name in element_types

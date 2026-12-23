@@ -27,7 +27,7 @@ pub use languages::{LANGUAGES, translation_languages};
 pub use navigation::{Back, BackOrigin, clear_search_input, dismiss_back_overlay};
 #[cfg(all(feature = "graph", not(feature = "kobo")))]
 pub mod graph;
-#[cfg(all(feature = "canvas", not(feature = "kobo")))]
+#[cfg(feature = "canvas")]
 pub mod infinite_canvas;
 pub mod keyboard;
 pub use keyboard::settings as keyboard_settings;
@@ -64,7 +64,7 @@ pub use fonts::{
 };
 #[cfg(all(feature = "graph", not(feature = "kobo")))]
 pub use graph::*;
-#[cfg(all(feature = "canvas", not(feature = "kobo")))]
+#[cfg(feature = "canvas")]
 pub use infinite_canvas::*;
 pub use keyboard::*;
 pub use keyboard_settings::*;
@@ -99,7 +99,7 @@ pub use fonts::configure_bundled_font_source;
 pub use fonts::{InterfaceFontFace, interface_font_faces};
 
 mod image_save;
-pub use image_save::{image_saving_available, save_image};
+pub use image_save::{image_copying_available, image_saving_available, save_image};
 
 use library::labels as library_labels;
 pub use library_labels::{browse_book_sort_label, browse_chip_sort_label, browse_location_label, library_file_type_label};

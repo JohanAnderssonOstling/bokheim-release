@@ -16,7 +16,7 @@ use wasm_bindgen::JsValue;
 pub struct BrowserAudiobook {
     pub source: PlaybackSource,
     pub(crate) renew: Option<AsyncCallback>,
-    pub(crate) _lease: Option<crate::library::book::browser::BookSubscription>,
+    pub(crate) _lease: Option<LocalMediaLease>,
 }
 
 impl BrowserAudiobook {

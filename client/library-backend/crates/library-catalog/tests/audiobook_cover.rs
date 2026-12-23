@@ -24,7 +24,10 @@ async fn audiobook_archive_is_unchanged_and_thumbnail_source_bypasses_browsing_c
         rusqlite::params![&key.0[..], format!("{origin}/source.zip")],
     )
     .unwrap();
-    library_database::catalog::activate(db.serialize("main").unwrap().to_vec()).unwrap();
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let catalog_path = catalog_dir.path().join("catalog.sqlite3");
+    std::fs::write(&catalog_path, &*db.serialize("main").unwrap()).unwrap();
+    library_database::catalog::activate_path(&catalog_path).unwrap();
 
     let path = std::env::temp_dir().join(format!("bokheim-audio-cover-test-{}.mp3", std::process::id()));
     let audio = b"unchanged audio frames";
@@ -49,9 +52,9 @@ async fn audiobook_archive_is_unchanged_and_thumbnail_source_bypasses_browsing_c
             stream.write_all(body).unwrap();
         }
     });
-    assert_eq!(library_catalog::external_cover(key).await.unwrap(), old);
+    assert_eq!(library_catalog::cover(key).await.unwrap(), old);
     let progress = RefCell::new(Vec::new());
-    let downloaded = library_catalog::download_audiobook_file_with_progress(key, &std::env::temp_dir(), &|update| progress.borrow_mut().push(update)).await.unwrap();
+    let downloaded = library_catalog::download_audiobook_file_with_progress(library_database::catalog::entry(key).unwrap().unwrap().download_url.as_deref().unwrap(), &std::env::temp_dir(), &|update| progress.borrow_mut().push(update)).await.unwrap();
     let downloaded = fs::read(downloaded.path()).unwrap();
     assert_eq!(progress.borrow().last(), Some(&ImportProgress::Importing { name: String::new() }));
     assert!(progress.borrow().contains(&ImportProgress::Downloading { downloaded_bytes: archive_bytes, total_bytes: Some(archive_bytes) }));
@@ -62,5 +65,5 @@ async fn audiobook_archive_is_unchanged_and_thumbnail_source_bypasses_browsing_c
     let bytes = &downloaded[track.offset as usize..(track.offset + track.length) as usize];
     assert_eq!(bytes, audio);
     assert!(!bytes.windows(selected.len()).any(|part| part == selected));
-    assert_eq!(library_catalog::external_cover(key).await.unwrap(), selected);
+    assert_eq!(library_catalog::cover(key).await.unwrap(), selected);
 }

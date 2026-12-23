@@ -84,10 +84,8 @@ impl SyncEngine<'_> {
         let mut remaining = Outgoing::default();
         self.exchange_until_idle(SyncCursor::default(), &mut remaining, PullPolicy::Apply).await?;
         let mut after = None;
-        let mut inserted = 0;
         loop {
-            let (next, count) = self.database.run(move |database| database.sync_recover_state_page(after.as_ref())).await?;
-            inserted += count;
+            let (next, _) = self.database.run(move |database| database.sync_recover_state_page(after.as_ref())).await?;
             if next.is_none() {
                 break;
             }
@@ -97,28 +95,19 @@ impl SyncEngine<'_> {
             #[cfg(target_arch = "wasm32")]
             client_platform_runtime::executor::sleep(std::time::Duration::from_millis(1)).await.map_err(library_database::DatabaseError::from)?;
         }
-        log::warn!("Recovered a rejected synchronization cursor and queued {inserted} canonical cells for republishing");
         Ok(())
     }
 
     async fn exchange_prepared(&self, starting_cursor: SyncCursor, mut remaining: Outgoing) -> Result<(), SyncError> {
-        let mut trace = sync_transport::PerformanceTrace::new("sync_exchange", "prepare_request");
-        log::debug!(target: "sync_performance", "trace_id={} library_id={} initial_cursor={:?} from_zero={}", trace.id(), self.library_id, starting_cursor, starting_cursor == SyncCursor::default());
-        trace.phase("pages");
-        self.exchange_until_idle(starting_cursor, &mut remaining, PullPolicy::Apply).await?;
-        trace.finish(true);
-        Ok(())
+        self.exchange_until_idle(starting_cursor, &mut remaining, PullPolicy::Apply).await
     }
 
     async fn prepare_exchange(&self) -> Result<(SyncCursor, Outgoing), SyncError> {
         Ok(self
             .database
             .run(|database| {
-                let mut trace = sync_transport::PerformanceTrace::new("sync_prepare", "read_cursor");
                 let cursor = database.sync_pull_cursor()?;
-                trace.phase("outbox_scan");
                 let remaining = Outgoing { scan: Some(database.sync_outbox_scan()?), ..Default::default() };
-                trace.finish(true);
                 Ok((cursor, remaining))
             })
             .await?)
@@ -150,20 +139,13 @@ impl SyncEngine<'_> {
     }
 
     async fn exchange_until_idle(&self, mut cursor: SyncCursor, remaining: &mut Outgoing, pull: PullPolicy) -> Result<(), SyncError> {
-        let mut page_number = 0_u64;
         let mut requested = self.next_push_batch(remaining).await?;
         if requested.is_empty() && pull == PullPolicy::Ignore {
             return Ok(());
         }
         loop {
-            page_number += 1;
-            let mut trace = sync_transport::PerformanceTrace::new("sync_page", "prepare_request");
             let submitted = SubmittedBatch::new(&requested);
-            log::debug!(target: "sync_performance", "trace_id={} library_id={} page={page_number} push_count={} cursor={cursor:?}", trace.id(), self.library_id, requested.len());
-            trace.phase("http_roundtrip");
             let response = sync_transport::exchange_changes(self.http_client, self.server_url, self.access_token, self.library_id, self.replica_id, requested, cursor).await?;
-            trace.phase("validate_response");
-            log::debug!(target: "sync_performance", "trace_id={} accepted={} rejected={} pull_count={} has_more={}", trace.id(), submitted.ids.len().saturating_sub(response.push.rejected.len()), response.push.rejected.len(), response.pull.mutations.len(), response.pull.has_more);
             let acknowledgements = self.prepare_acknowledgements(&submitted, &response.push).await?;
             let has_more = pull == PullPolicy::Apply && response.pull.has_more;
             if pull == PullPolicy::Apply {
@@ -174,13 +156,11 @@ impl SyncEngine<'_> {
                     return Err(SyncError::failed(error));
                 }
                 cursor = response.pull.next_cursor;
-                trace.phase("apply_local_transaction");
                 state_sync::apply_response(self.database, &acknowledgements, response.pull).await?;
             } else {
                 state_sync::acknowledge(self.database, &acknowledgements).await?;
             }
             submitted.defer_rejected_fields(remaining, &response.push);
-            trace.finish(true);
             requested = self.next_push_batch(remaining).await?;
             if requested.is_empty() && !has_more {
                 return Ok(());

@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use book_inspection::InspectedBook;
 use book_model::BookFormat;
 use client_platform_runtime::executor;
-use client_platform_runtime::profiling::{ProfileIo, ProfileSpan};
 use content_address::{BookId, hash_reader_with_size};
 use cpu_contract::{CpuHost, Inspect, as_cpu_reader, submit_book};
 use library_database::{BookInspectionPlan, BookObservation};
@@ -43,9 +42,7 @@ impl VerifiedBook {
                     let path = path.clone();
                     let name = name.clone();
                     executor::run_blocking(move || {
-                        let profile = ProfileSpan::new("metadata_parse", &name);
-                        let timings = profile.io();
-                        book_inspection::inspect_audiobook_folder_content(Path::new(&name), &path, &manifest.tracks, &tracks, |path| Ok(ProfileIo::new(library_files::filesystem::open(path)?, timings.clone()))).map_err(io::Error::other)
+                        book_inspection::inspect_audiobook_folder_content(Path::new(&name), &path, &manifest.tracks, &tracks, |path| library_files::filesystem::open(path)).map_err(io::Error::other)
                     })
                     .await
                     .map_err(io::Error::other)??
@@ -55,7 +52,6 @@ impl VerifiedBook {
             None
         };
         // Identity lookup and inspection must describe the same file revision.
-        let _profile = ProfileSpan::new("file_revision_validation", &name);
         executor::run_blocking(move || if folder { require_folder_unchanged(&path, fingerprint) } else { require_unchanged(&path, fingerprint) }).await.map_err(io::Error::other)??;
         Ok(inspection)
     }
@@ -70,18 +66,14 @@ pub async fn verify_file(path: PathBuf, name: String, copied: Option<CopiedFileC
         let fingerprint = fingerprint_with_audio(&path, revision)?;
         let (checksum, size_bytes) = match copied.filter(|copied| copied.fingerprint == revision) {
             Some(copied) => (copied.checksum, reader.metadata()?.len()),
-            None => {
-                let profile = ProfileSpan::new("checksum", &name);
-                hash_reader_with_size(&mut ProfileIo::new(&mut reader, profile.io()))?
-            }
+            None => hash_reader_with_size(&mut reader)?,
         };
         if size_bytes == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "empty book"));
         }
         reader.rewind()?;
         let source_identity = if format == BookFormat::Pdf {
-            let profile = ProfileSpan::new("pdf_identity_marker", &name);
-            let identity = book_inspection::pdf_source_identity::read(ProfileIo::new(&mut reader, profile.io())).ok().flatten();
+            let identity = book_inspection::pdf_source_identity::read(&mut reader).ok().flatten();
             reader.rewind()?;
             identity
         } else {
@@ -113,11 +105,7 @@ pub async fn verify_audiobook_folder(path: PathBuf, name: String) -> io::Result<
         }
         let fingerprint = library_files::filesystem::audiobook_inventory_fingerprint(&mut inventory, &tracks)?;
         require_folder_unchanged(&path, fingerprint)?;
-        let manifest = {
-            let profile = ProfileSpan::new("audio_content_hash", &name);
-            let timings = profile.io();
-            inventory.content_with_reader(&tracks, |path| Ok(ProfileIo::new(library_files::filesystem::open(path)?, timings.clone())))?
-        };
+        let manifest = inventory.content_with_reader(&tracks, |path| library_files::filesystem::open(path))?;
         require_folder_unchanged(&path, fingerprint)?;
         let content = ObservedBookContent::Audiobook { content_hash: manifest.checksum.into(), archive_checksum: None };
         Ok(VerifiedBook {

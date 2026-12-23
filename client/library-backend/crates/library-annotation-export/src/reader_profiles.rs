@@ -247,27 +247,23 @@ impl ReaderProfiles {
         Ok(profiles)
     }
 
-    pub(crate) fn targets(&self, format: AnnotationExportFormat, identity: &str) -> io::Result<Vec<ProfileTarget>> {
-        match format {
-            AnnotationExportFormat::Foliate => {
-                if identity.is_empty() {
-                    return Err(failure(Kind::Unavailable, "the local EPUB is needed to identify its Foliate book data"));
-                }
-                let name = format!("{}.json", encoded_identifier(identity));
-                let roots = self.foliate.iter().collect::<Vec<_>>();
-                if roots.is_empty() {
-                    return Err(failure(Kind::Unavailable, "Foliate has no local profile; open Foliate once and retry"));
-                }
-                Ok(roots.into_iter().map(|root| ProfileTarget::Foliate { path: root.join(&name), identifier: identity.to_owned() }).collect())
-            }
-            AnnotationExportFormat::Readest => {
-                if let Some((kind, message)) = &self.readest_error {
-                    return Err(failure(*kind, message));
-                }
-                self.readest.get(identity).cloned().ok_or_else(|| failure(Kind::Unavailable, "this EPUB is not in a local Readest library; add the same book to Readest and retry"))
-            }
-            _ => unreachable!("only reader formats have profiles"),
+    pub(crate) fn foliate_targets(&self, identity: &str) -> io::Result<Vec<ProfileTarget>> {
+        if identity.is_empty() {
+            return Err(failure(Kind::Unavailable, "the local EPUB is needed to identify its Foliate book data"));
         }
+        let name = format!("{}.json", encoded_identifier(identity));
+        let roots = self.foliate.iter().collect::<Vec<_>>();
+        if roots.is_empty() {
+            return Err(failure(Kind::Unavailable, "Foliate has no local profile; open Foliate once and retry"));
+        }
+        Ok(roots.into_iter().map(|root| ProfileTarget::Foliate { path: root.join(&name), identifier: identity.to_owned() }).collect())
+    }
+
+    pub(crate) fn readest_targets(&self, hash: &str) -> io::Result<Vec<ProfileTarget>> {
+        if let Some((kind, message)) = &self.readest_error {
+            return Err(failure(*kind, message));
+        }
+        self.readest.get(hash).cloned().ok_or_else(|| failure(Kind::Unavailable, "this EPUB is not in a local Readest library; add the same book to Readest and retry"))
     }
 }
 
@@ -323,9 +319,9 @@ mod tests {
         fs::write(config.join("settings.json"), json!({"localBooksDir":books}).to_string()).unwrap();
         fs::write(books.join("library.json"), json!([{"hash":hash,"format":"EPUB","metaHash":"metadata"}]).to_string()).unwrap();
         let profiles = ReaderProfiles::from_directories(vec![], vec![(data, config)]).unwrap();
-        let targets = profiles.targets(AnnotationExportFormat::Readest, hash).unwrap();
+        let targets = profiles.readest_targets(hash).unwrap();
         assert_eq!(targets[0].path(), books.join(hash).join("config.json"));
-        assert!(profiles.targets(AnnotationExportFormat::Readest, "another hash").is_err());
+        assert!(profiles.readest_targets("another hash").is_err());
         assert_eq!(encoded_identifier("urn:uuid:a b/å"), "urn%3Auuid%3Aa%20b%2F%C3%A5");
     }
 

@@ -231,7 +231,7 @@ const fn default_graph_sidebar_width_px() -> u32 {
 }
 
 fn default_keyboard_layouts() -> Vec<String> {
-    vec!["SV".into()]
+    vec!["EN".into()]
 }
 
 const fn default_enabled() -> bool {

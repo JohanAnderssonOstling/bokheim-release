@@ -6,7 +6,6 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use std::time::Instant;
 use sync_common::LibraryId;
 use sync_common::SyncExchangeRequest;
 
@@ -37,13 +36,9 @@ pub(super) async fn delete_library(State(state): State<AppState>, user: AuthUser
 }
 
 pub(super) async fn exchange_events(State(state): State<AppState>, user: AuthUser, headers: HeaderMap, body: Bytes) -> Result<Response, axum::http::StatusCode> {
-    let started = Instant::now();
     let request: SyncExchangeRequest = server_wire_http::decode_request(&headers, &body, wire::MAX_DECODED_REQUEST_BYTES)?;
-    tracing::debug!(target: "sync_performance", phase = "decode_exchange", elapsed_ms = started.elapsed().as_secs_f64() * 1000.0, library_id = %request.library_id, push_count = request.mutations.len(), cursor = ?request.cursor);
     let library_id = request.library_id;
-    let started = Instant::now();
     let response = state.sync.exchange(&user.user_id, &request).await.map_err(sync_error)?;
-    tracing::debug!(target: "sync_performance", phase = "database_exchange", elapsed_ms = started.elapsed().as_secs_f64() * 1000.0, accepted = request.mutations.len().saturating_sub(response.push.rejected.len()), rejected = response.push.rejected.len(), has_more = response.pull.has_more);
     if request.mutations.len() > response.push.rejected.len() {
         state.notifications.publish(&user.user_id, Some(user.credential.clone()), NotificationMessage::LibraryChanged { library_id });
     }

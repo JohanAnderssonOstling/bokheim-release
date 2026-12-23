@@ -1,5 +1,5 @@
 //! Typed book-record transport shared by synchronization and enrichment.
-use book_model::{BookDetails, BookMetadata, BookRecord, BookSubject, Contributor, ContributorId, Identifier, LanguageTag, MarcRelatorCode, Scheme, Scope};
+use book_model::{BookCollection, BookDetails, BookMetadata, BookRecord, BookSubject, Contributor, ContributorId, Identifier, LanguageTag, MarcRelatorCode, Scheme, Scope};
 use prost::Message;
 use protobuf_wire::typed::encoding::Encoder;
 use protobuf_wire::typed::{Field, Kind, Schema, WireError, invalid, required, validate_message};
@@ -83,6 +83,7 @@ mod tests {
                 subtitle: Some(String::new()),
                 contributors: vec![Contributor::with_id(ContributorId::from_u128(42), "Test Author", MarcRelatorCode([0, 128, 255])).unwrap()],
                 book: BookMetadata {
+                    collections: Vec::new(),
                     identifiers: [
                         Scheme::Unspecified,
                         Scheme::Isbn,
@@ -107,6 +108,7 @@ mod tests {
                     publishers: vec!["Publisher".into(), String::new()],
                     languages: vec![LanguageTag::parse("sv-SE").unwrap(), LanguageTag::parse("zh-Hant").unwrap()],
                     year: Some(i32::MIN),
+                    first_publication_year: None,
                     subjects: vec![BookSubject::with_details(Some("subject-id".into()), "Fiction", Some("Fiction, historical".into()), "provider", Some("bisac".into()), Some("FIC000000".into())).unwrap()],
                 },
             },

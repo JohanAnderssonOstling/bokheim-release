@@ -87,7 +87,7 @@ async fn discovery_root_places_new_and_remote_libraries_visibly_without_moving_e
     let existing = original.registry.create("Existing", None).unwrap();
     drop(original);
     let visible = fs::canonicalize(root.path()).unwrap().join("Bokheim/Libraries");
-    let launch = BackendLaunch::initialize(location).unwrap().with_library_discovery(visible.clone(), "Kobo".into(), visible.join("default"));
+    let launch = BackendLaunch::initialize(location).unwrap().with_library_discovery(visible.clone());
     let context = launch.clone().into_context().unwrap();
     let created = context.registry.create("Created", None).unwrap();
     let remote = context.registry.attach_remote(&LibraryId::new_v4(), "Remote", context.registry.default_library_root()).unwrap();
@@ -106,22 +106,4 @@ async fn discovery_root_places_new_and_remote_libraries_visibly_without_moving_e
     backend.start_background();
     let next = backend.library_service.register_with_asset_storage("Next", None, true).await.unwrap();
     assert_eq!(Path::new(next.storage_locator()), chosen.join("Next"));
-}
-
-#[test]
-fn discovery_registers_a_fallback_once_and_preserves_it_on_restart() {
-    let root = tempfile::tempdir().unwrap();
-    let location = AppDataLocation::native_path(root.path().join("app"));
-    let libraries = root.path().join("libraries");
-    fs::create_dir_all(&libraries).unwrap();
-    let fallback = libraries.join("default");
-    let launch = BackendLaunch::initialize(location).unwrap().with_library_discovery(libraries, "Device library".into(), fallback.clone());
-    assert!(!fallback.exists(), "configuration must not mutate the library registry");
-    let first = launch.clone().into_context().unwrap();
-    let entries = first.registry.entries().unwrap();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].library_name(), "Device library");
-    let restarted = launch.into_context().unwrap().registry.entries().unwrap();
-    assert_eq!(restarted.len(), 1);
-    assert_eq!(restarted[0].library_id(), entries[0].library_id());
 }

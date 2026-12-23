@@ -71,13 +71,14 @@ def strip_debug(archive):
 
 def prepare_native(work=None, jobs=None, offline=False, ndk=None, android_sdk=None):
     if jobs is None:
-        jobs = os.cpu_count() or 1
+        jobs = min(13, os.cpu_count() or 1)
     if sys.platform != "linux" or platform.machine() not in ("x86_64", "AMD64"):
         raise RuntimeError("Reduced speech source builds currently support x86-64 Linux only")
     if jobs < 1:
         raise ValueError("Speech compiler jobs must be positive")
     pins = json.loads((HERE / "native-source.json").read_text())
     android = ndk is not None
+    shared = android
     if android and android_sdk is None:
         raise RuntimeError("Android speech builds require an Android SDK path")
     work = local_directory(work or ROOT / (".tmp/speech-reduced-android" if android else ".tmp/speech-reduced-native"))
@@ -91,8 +92,9 @@ def prepare_native(work=None, jobs=None, offline=False, ndk=None, android_sdk=No
         environment = runpy.run_path(str(ROOT / "scripts/linux/toolchain.py"))["build_environment"](offline=offline)
         sdk = Path(environment["BOKHEIM_LINUX_SDK"])
         local_directory(sdk)
-    environment.update(TMPDIR=str(local_directory(work / "tmp")), CMAKE_BUILD_PARALLEL_LEVEL=str(jobs))
-    inputs = [HERE / name for name in ("native-source.json", "native-operators.py", "native-archives.cmake", "native-cxx-compat.h",
+    environment.update(TMPDIR=str(local_directory(work / "tmp")), CMAKE_BUILD_PARALLEL_LEVEL=str(jobs),
+                       PIP_CACHE_DIR=str(local_directory(work / "pip-cache")))
+    inputs = [HERE / name for name in ("native-source.json", "native-operators.py", "alba_decoder.py", "native-archives.cmake", "native-cxx-compat.h",
                                       "build_native.py", "build_android_source.py", "source.json", "source-dependencies.json")]
     inputs += [ROOT / "scripts/linux/toolchain.json", ROOT / "scripts/linux/compiler.py"]
     identity = "".join(digest(path) for path in inputs)
@@ -140,20 +142,20 @@ def prepare_native(work=None, jobs=None, offline=False, ndk=None, android_sdk=No
         run([python, "-m", "pip", "install", "--disable-pip-version-check", *[f"{name}=={version}" for name, version in packages.items()]], env=environment)
     models = ROOT / "target/release/tts"
     model_pins = {name: checksum for name, checksum in pins["models"].items()
-                  if not android or Path(name).parts[0] == "alba"}
+                  if not shared or Path(name).parts[0] == "alba"}
     if not all((models / name).is_file() and digest(models / name) == checksum
                for name, checksum in model_pins.items()):
         # Do not replace an existing release's ORT assets while preparing a
         # future runtime. A failed native build must leave that release usable.
         models = work / "source-models"
         prepare = runpy.run_path(str(HERE / "prepare.py"))
-        if android:
+        if shared:
             prepare["prepare"](models / "alba", offline=offline)
         else:
             prepare["prepare_all"](models, offline=offline)
     operators = work / "operators"
     analysis = [python, HERE / "native-operators.py", "--models", models, "--output", operators]
-    if android:
+    if shared:
         analysis += ["--voice", "alba"]
     run(analysis, env=environment)
     cmake = [f"CMAKE_C_COMPILER={sdk}/bin/cc", f"CMAKE_CXX_COMPILER={sdk}/bin/c++",
@@ -178,7 +180,7 @@ def prepare_native(work=None, jobs=None, offline=False, ndk=None, android_sdk=No
                "--minimal_build", "--disable_rtti", "--disable_types", "float8", "float4", "sparsetensor", "optional", "string",
                "--enable_reduced_operator_type_support",
                "--include_ops_by_config", operators / "required_operators.config",
-               "--cmake_generator", "Ninja", "--targets", "onnxruntime" if android else "bokheim-onnxruntime-static",
+               "--cmake_generator", "Ninja", "--targets", "onnxruntime" if shared else "bokheim-onnxruntime-static",
                "--cmake_extra_defines", *cmake, "onnxruntime_BUILD_UNIT_TESTS=OFF", "protobuf_WITH_ZLIB=OFF",
                "onnxruntime_DISABLE_EXTERNAL_INITIALIZERS=ON"]
     if android:
@@ -203,7 +205,7 @@ def prepare_native(work=None, jobs=None, offline=False, ndk=None, android_sdk=No
     run(command, env=environment, cwd=ROOT)
     runtime_lib = work / "onnxruntime-lib"
     runtime_lib.mkdir(exist_ok=True)
-    if android:
+    if shared:
         shutil.copy2(runtime_build / "Release/libonnxruntime.so", runtime_lib / "libonnxruntime.so")
     else:
         manifest = runtime_build / "Release/bokheim-archives.txt"
@@ -223,7 +225,7 @@ def prepare_native(work=None, jobs=None, offline=False, ndk=None, android_sdk=No
     environment.update(SHERPA_ONNXRUNTIME_LIB_DIR=str(runtime_lib),
                        SHERPA_ONNXRUNTIME_INCLUDE_DIR=str(source / "include/onnxruntime/core/session"))
     flags = [f"-D{definition}" for definition in cmake]
-    flags += ["-DCMAKE_BUILD_TYPE=Release", f"-DBUILD_SHARED_LIBS={'ON' if android else 'OFF'}", "-DSHERPA_ONNX_ENABLE_TTS=ON",
+    flags += ["-DCMAKE_BUILD_TYPE=Release", f"-DBUILD_SHARED_LIBS={'ON' if shared else 'OFF'}", "-DSHERPA_ONNX_ENABLE_TTS=ON",
               "-DSHERPA_ONNX_ENABLE_C_API=ON", "-DSHERPA_ONNX_LINK_LIBSTDCPP_STATICALLY=OFF",
               "-DSHERPA_ONNX_BUILD_C_API_EXAMPLES=OFF"]
     flags += [f"-DSHERPA_ONNX_ENABLE_{name}=OFF" for name in
@@ -236,9 +238,9 @@ def prepare_native(work=None, jobs=None, offline=False, ndk=None, android_sdk=No
     with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
         staging = Path(staging)
         (staging / "lib").mkdir()
-        libraries = ("sherpa-onnx-c-api", "onnxruntime") if android else LIBRARIES
+        libraries = ("sherpa-onnx-c-api", "onnxruntime") if shared else LIBRARIES
         for name in libraries:
-            filename = f"lib{name}.{'so' if android else 'a'}"
+            filename = f"lib{name}.{'so' if shared else 'a'}"
             path = runtime_lib / filename if name == "onnxruntime" else build / "lib" / filename
             if not path.is_file():
                 raise RuntimeError(f"Missing native speech archive: {path}")
@@ -274,7 +276,7 @@ def prepare_native(work=None, jobs=None, offline=False, ndk=None, android_sdk=No
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path)
-    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--jobs", type=int, default=min(13, os.cpu_count() or 1))
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--env-file", type=Path, help="Write the prepared speech library path for Cargo")
     args = parser.parse_args()

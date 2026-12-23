@@ -62,12 +62,14 @@ pub(crate) struct BookCardElement {
     presentation: BookCardPresentation,
     interaction: BookCardInteraction,
     pub(crate) frame: Option<BookCardFrame>,
+    /// Pin the card to its cell's top edge instead of the bottom.
+    pub(crate) top_aligned: bool,
     _subscription: Subscription,
 }
 
 impl Render for BookCardElement {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.card.update(cx, |card, cx| card.render_card(self.presentation, self.interaction, false, self.frame.clone(), window, cx))
+        self.card.update(cx, |card, cx| card.render_card(self.presentation, self.interaction, false, self.top_aligned, self.frame.clone(), window, cx))
     }
 }
 
@@ -85,7 +87,7 @@ pub(crate) struct BookCardView {
     cover_load: CoverLoad,
     /// Keep shelf geometry stable when off-screen artwork releases its pixels.
     loaded_cover_ratio: Option<f32>,
-    layout_owner: Option<WeakEntity<Paginator>>,
+    layout_owner: Option<(WeakEntity<Paginator>, usize)>,
     ui: LibraryContext,
     events: BookCardEvents,
     /// Whether the page offers the folder commands: copying, moving and
@@ -141,18 +143,28 @@ impl BookCardView {
             cx.notify();
         });
         let cover_evictions = cx.observe_global::<CoversEvicted>(|card: &mut Self, cx| {
-            if !card.cover_load.evict_if_hidden() {
+            // Generated art holds no pixels, so a known absence survives eviction.
+            if !card.cover_load.evict_if_hidden() || matches!(card.cover, CoverState::Missing) {
                 return;
             }
             card.cover = CoverState::Pending;
             cx.notify();
         });
         let catalog_updates = cx.subscribe(&ui.updates(), |_, _, _: &crate::library::services::LibraryFileActionsChanged, cx| cx.notify());
-        let cached = cx.default_global::<BrowseCovers>().get(&(*ui.backend().id(), row.key()));
+        let covers = cx.default_global::<BrowseCovers>();
+        let cache_key = (*ui.backend().id(), row.key());
+        let cached = covers.get(&cache_key);
+        // A known absence draws generated art at once; an arriving thumbnail
+        // still reaches the card through its cover subscription.
+        let cover = match &cached {
+            Some(image) => CoverState::Loaded(Arc::downgrade(image)),
+            None if row.no_cover || covers.is_missing(&cache_key) => CoverState::Missing,
+            None => CoverState::Pending,
+        };
         Self {
             book: row,
             cover_loaded_at: cached.as_ref().map(|_| Instant::now() - COVER_FADE_DURATION),
-            cover: cached.as_ref().map_or(CoverState::Pending, |image| CoverState::Loaded(Arc::downgrade(image))),
+            cover,
             loaded_cover_ratio: cached.as_ref().map(|image| cover_aspect_ratio(image)),
             cover_load: CoverLoad::default(),
             layout_owner: None,
@@ -197,7 +209,7 @@ impl BookCardView {
     pub(crate) fn presentation(card: Entity<Self>, presentation: BookCardPresentation, cx: &mut App) -> Entity<BookCardElement> {
         cx.new(|cx| {
             let subscription = cx.observe(&card, |_, _, cx| cx.notify());
-            BookCardElement { card, presentation, interaction: BookCardInteraction::default(), frame: None, _subscription: subscription }
+            BookCardElement { card, presentation, interaction: BookCardInteraction::default(), frame: None, top_aligned: false, _subscription: subscription }
         })
     }
 
@@ -213,15 +225,7 @@ impl BookCardView {
     }
 
     pub(crate) fn preview(card: &Entity<Self>, presentation: BookCardPresentation, interaction: BookCardInteraction, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
-        card.update(cx, |card, cx| card.render_card(presentation, interaction, true, None, window, cx))
-    }
-
-    pub(crate) fn replace_row(&mut self, row: BookCardRow, cx: &mut Context<Self>) {
-        debug_assert_eq!(self.book.key(), row.key());
-        if self.book != row {
-            self.book = row;
-            cx.notify();
-        }
+        card.update(cx, |card, cx| card.render_card(presentation, interaction, true, false, None, window, cx))
     }
 
     fn subscribe_to_download_updates(ui: &LibraryContext, book_id: Option<BookId>, cx: &mut Context<Self>) -> Option<Subscription> {
@@ -273,7 +277,7 @@ impl BookCardView {
 }
 
 impl BookCardView {
-    fn render_card(&mut self, presentation: BookCardPresentation, interaction: BookCardInteraction, preview: bool, frame: Option<BookCardFrame>, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_card(&mut self, presentation: BookCardPresentation, interaction: BookCardInteraction, preview: bool, top_aligned: bool, frame: Option<BookCardFrame>, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         if !preview {
             self.cover_load.track(window);
             self.prepare(cx);
@@ -308,7 +312,7 @@ impl BookCardView {
         let add_target = cx.entity();
         let download_badge = match book.source {
             // A catalog book's corner adds it, or marks that the library holds it.
-            BookSource::Catalog { .. } | BookSource::ExternalCatalog { downloadable: true, .. } if self.ui.backend().catalog_book_held(book.source) => {
+            BookSource::Catalog { .. } | BookSource::ExternalCatalog { .. } if self.ui.backend().catalog_book_held(book.source) => {
                 Some(components::book_cover_in_library_badge(format!("book-in-library-{key}"), theme).tooltip(|window, cx| gpui_component::tooltip::Tooltip::new(text!(browse::in_your_library)).build(window, cx)).into_any_element())
             }
             // An external catalog book without a download has nothing to add.
@@ -366,7 +370,7 @@ impl BookCardView {
             // The cover's action — add, download, or the held mark — is on every
             // cover, including those in section cards and the graph.
             .children(download_badge)
-            .when(book.format_category == library_model::LibraryFileTypeFilter::Audiobook, |frame| frame.child(components::book_cover_audiobook_length(book.audiobook_duration_ms, theme)));
+            .child(components::book_cover_format_badge(book.format_category, theme));
 
         let context_menu_target = cx.entity();
         let long_press_target = context_menu_target.clone();
@@ -404,7 +408,7 @@ impl BookCardView {
                     // Drag previews receive the painted bounds, without the
                     // grid's unused title budget above or below the card.
                     let card_size = card.layout_as_root(size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::MaxContent), window, cx);
-                    let top = if preview { bounds.top() } else { bounds.bottom() - if grid_cover { card_size.height } else { reserved_height } };
+                    let top = if preview || top_aligned { bounds.top() } else { bounds.bottom() - if grid_cover { card_size.height } else { reserved_height } };
                     card.prepaint_at(point(bounds.left(), top), window, cx);
                     card
                 },
@@ -414,11 +418,7 @@ impl BookCardView {
             .into_any_element(),
             CoverText::CoverOnly => {
                 let card = card.into_any_element();
-                if let Some(frame) = &frame {
-                    frame(card, cx)
-                } else {
-                    card
-                }
+                if let Some(frame) = &frame { frame(card, cx) } else { card }
             }
         };
         components::book_card_cell().child(card).into_any_element()
@@ -428,13 +428,18 @@ impl BookCardView {
         if self.cover.loaded().is_some() {
             return;
         }
-        // The worker has committed a thumbnail, so any in-flight or missing
-        // result is stale.
-        self.cover = CoverState::Pending;
-        // A prior asynchronous lookup may still be about to report "missing".
-        // Cancelling it ensures the next render starts a fresh read of the file
-        // that the scanner has just committed.
+        // A prior asynchronous lookup may still be about to report "missing",
+        // even after finishing. Retiring its generation ensures that stale
+        // answer is neither shown nor remembered, and that a fresh read sees
+        // the file just committed.
+        self.cover_load.generation = self.cover_load.generation.wrapping_add(1);
         self.cover_load.task.take();
+        if matches!(self.cover, CoverState::Missing) {
+            // Keep the generated art until the new thumbnail is decoded.
+            self.load_cover(cx);
+        } else {
+            self.cover = CoverState::Pending;
+        }
         cx.notify();
     }
 
@@ -488,26 +493,26 @@ impl BookCardView {
                         if view.cover.loaded().is_none() {
                             view.cover = if result.is_err() { CoverState::Unavailable } else { CoverState::Missing };
                         }
+                        if result.is_ok() {
+                            cx.default_global::<BrowseCovers>().mark_missing(view.cover_cache_key());
+                        }
                         if library_thumbnail {
                             view.listen_for_thumbnail(cx);
                         }
                     }
                 }
                 cx.notify();
-                if let Some(owner) = &view.layout_owner {
-                    let _ = owner.update(cx, |_, cx| cx.notify());
+                if let Some((owner, index)) = &view.layout_owner {
+                    let _ = owner.update(cx, |paginator, cx| paginator.invalidate_child_height(*index, cx));
                 }
             });
         }));
     }
 
-    pub(crate) fn measure_height(&mut self, width: Pixels, owner: Option<WeakEntity<Paginator>>, window: &mut Window, cx: &mut Context<Self>) -> Poll<Pixels> {
-        self.layout_owner = owner;
+    pub(crate) fn measure_height(&mut self, width: Pixels, owner: Option<WeakEntity<Paginator>>, index: usize, window: &mut Window, cx: &mut Context<Self>) -> Poll<Pixels> {
+        self.layout_owner = owner.map(|owner| (owner, index));
         self.cover_load.track(window);
         self.prepare(cx);
-        if self.cover.loaded().is_none() && self.cover_load.task.is_some() {
-            return Poll::Pending;
-        }
         let (content_width, mut height) = cover_geometry(width, self.cover_ratio(), BookCardPresentation::Grid);
         if crate::preferences::current_cover_text(cx) == CoverText::Always {
             let mut title = components::book_card_intrinsic_title(self.book.title.clone(), self.book.subtitle.as_deref(), content_width, window, cx).into_any_element();
@@ -584,7 +589,7 @@ impl BookCardView {
 
 impl Render for BookCardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_card(BookCardPresentation::Grid, BookCardInteraction::default(), false, None, window, cx)
+        self.render_card(BookCardPresentation::Grid, BookCardInteraction::default(), false, false, None, window, cx)
     }
 }
 

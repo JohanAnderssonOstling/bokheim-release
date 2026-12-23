@@ -35,9 +35,8 @@ Deadlines are Unix seconds; access ends
 at the deadline. Provider customer IDs and subscription IDs never reach clients.
 
 The endpoint uses the existing binary/JSON content negotiation. Existing account
-snapshot and storage response encodings are unchanged. The account client adds
-`account_entitlements`; a missing endpoint returns `None`, not a fabricated free
-subscription. Existing callers can continue using account storage snapshots.
+snapshot and storage response encodings are unchanged. No client reads
+entitlements yet; account settings use the storage snapshot.
 
 ## Scheduled cancellations and downgrades
 

@@ -1,4 +1,4 @@
-use annotation_format::{annotation_markdown, annotation_source_label};
+use annotation_format::annotation_markdown;
 use book_model::{Annotation, BookTocEntry, BookLocation, ReadProgress};
 use chrono::{DateTime, SecondsFormat, Utc};
 use library_model::{AnnotationExportBook, AnnotationExportPlacement, BookLocator, LibraryId, ReaderLink};
@@ -60,10 +60,8 @@ pub fn markdown(library: LibraryId, book: &AnnotationExportBook, placement: &Ann
             writeln!(out, "{} {}\n", "#".repeat((depth + 2).min(6)), heading(title)).unwrap();
         }
         previous = path;
-        let section = ordinal(annotation).and_then(|ordinal| headings[ordinal].0.last()).map(|(_, title)| title.as_str());
-        let label = annotation_source_label(&book.metadata.title, section, &annotation.anchor);
         let link = ReaderLink { locator: BookLocator::new(library, book.book_id), annotation_id: Some(annotation.id.clone()), anchor: annotation.anchor.clone() };
-        out.push_str(&annotation_markdown(&annotation.exact_text, &annotation.note, &label, &link));
+        out.push_str(&annotation_markdown(&annotation.exact_text, &annotation.note, "link", &link));
     }
     Ok(out)
 }

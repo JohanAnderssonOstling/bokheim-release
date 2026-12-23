@@ -1,5 +1,5 @@
 //! Browser readers are built directly and retain their local resources.
-use super::browser::BookResource;
+use super::browser::LocalBookReader;
 use super::*;
 use crate::library::{LibraryHandle, PlaybackLocation, browser_audiobook};
 use book_access::{FetchFuture, remote_file};
@@ -20,7 +20,7 @@ pub(super) async fn local(handle: &LibraryHandle, _storage: &AssetStore, hash: B
     }
     let metadata = if info.format == BookFormat::Pdf { library.database.query(move |database| database.pdf_metadata(&hash)).await? } else { None };
     let (length, reader) = crate::executor::run_blocking(move || ReaderLease::new(file)).await??;
-    let lease = Arc::new(handle.retain_book(BookResource::Local(reader))?);
+    let lease = Arc::new(LocalBookReader::new(reader));
     let fetch = move |offset, length| -> FetchFuture<'static, Result<Vec<u8>, OperationError>> { Box::pin(lease.clone().read(offset, length)) };
     let book = if info.format == BookFormat::Pdf {
         ResolvedBook::Pdf(PdfBook { reader: remote_file::browser_reader(length, Vec::new(), fetch)?, metadata })
@@ -67,7 +67,6 @@ async fn audio(handle: &LibraryHandle, hash: BookId, file: Option<FileReader>) -
     let library = &handle.owner.resources;
     let metadata = library.database.query(move |database| database.audiobook_playback_metadata(&hash)).await?;
     let (source, lease) = browser_audiobook::prepare(hash, metadata, file, direct_audio_source(&library.http_client, &library.account, library.id, hash)).await?;
-    let lease = lease.map(|lease| handle.retain_book(BookResource::Audiobook(lease))).transpose()?;
     let renew = matches!(&source.location, PlaybackLocation::Direct(_)).then(|| {
         let library = handle.clone();
         AsyncCallback::new(move || {

@@ -5,10 +5,20 @@ use operation_failure::OperationError;
 mod pcm;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pcm::*;
-#[cfg(feature = "device")]
+#[cfg(any(feature = "device", feature = "kobo"))]
 mod output;
-#[cfg(feature = "device")]
-pub use output::{Output, OutputControl, open_default};
+#[cfg(any(feature = "device", feature = "kobo"))]
+pub use output::{Output, OutputControl};
+#[cfg(all(feature = "device", not(feature = "kobo")))]
+mod device;
+#[cfg(all(feature = "device", not(feature = "kobo")))]
+pub use device::open_default;
+#[cfg(feature = "kobo")]
+pub mod kobo;
+#[cfg(feature = "kobo")]
+pub mod kobo_volume;
+#[cfg(feature = "kobo")]
+pub use kobo::open_default;
 
 /// The active output executes transport; content sources only supply media.
 pub trait PlaybackBackend {

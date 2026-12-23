@@ -10,9 +10,10 @@ use ui_components::user_facing_error;
 use gpui::{Context, EventEmitter, SharedString, Subscription, Task};
 use library_backend::LibraryBrowseData;
 use library_database::DatabaseError;
-use library_model::{BrowseLocation, BrowsePathSegment, LibraryBrowseQuery, NotebookQuery};
+use library_model::{BrowseEntry, BrowseLocation, BrowsePathSegment, BrowseRow, LibraryBrowseQuery, NotebookQuery};
 use std::rc::Rc;
 
+use super::catalog_paging::CatalogPaging;
 use super::controls::{BrowseOptions, BrowseOptionsEvent};
 use super::listing::{BrowseDestination, BrowseItem, BrowseKind, BrowseListing, chip_id};
 use crate::library::services::{LibraryContentsChanged, LibraryContext};
@@ -27,7 +28,7 @@ pub(in crate::library::pages) struct Loaded {
 }
 
 #[derive(Default)]
-enum BrowseLoad {
+pub(super) enum BrowseLoad {
     #[default]
     Idle,
     Loading {
@@ -36,11 +37,12 @@ enum BrowseLoad {
     },
     Failed {
         message: SharedString,
+        destination: BrowseDestination,
     },
 }
 
 impl BrowseLoad {
-    fn busy(&self) -> bool {
+    pub(super) fn busy(&self) -> bool {
         matches!(self, Self::Loading { .. })
     }
 }
@@ -53,10 +55,12 @@ pub(in crate::library::pages) struct BrowseNavigator {
     pub(super) options: BrowseOptions,
     /// Graph search filters the hierarchy locally, leaving its book panel unfiltered.
     search_graph: bool,
-    load: BrowseLoad,
+    pub(super) load: BrowseLoad,
     /// Infer and save initial catalog languages only when no preference is stored.
     catalog_languages_pending: bool,
     refresh_pending: bool,
+    pub(super) remote: CatalogPaging,
+    pub(super) custom_catalogs: Vec<BrowseRow>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -132,12 +136,18 @@ impl BrowseNavigator {
             catalog_languages_pending,
             // Restoration can choose a destination before the first render.
             refresh_pending: true,
+            remote: CatalogPaging::default(),
+            custom_catalogs: Vec::new(),
             _subscriptions: subscriptions,
         }
     }
 
     pub(in crate::library::pages) fn reload(&mut self, cx: &mut Context<Self>) {
-        self.load(self.destination.clone(), false, cx);
+        let destination = match &self.load {
+            BrowseLoad::Failed { destination, .. } => destination.clone(),
+            _ => self.destination.clone(),
+        };
+        self.load(destination, false, cx);
     }
 
     /// Refreshes the current page after library changes while keeping the
@@ -162,7 +172,31 @@ impl BrowseNavigator {
         }
     }
 
+    pub(super) fn is_remote(&self) -> bool {
+        let location = match &self.load {
+            BrowseLoad::Loading { query, .. } => query.location,
+            BrowseLoad::Failed { destination, .. } => destination.location,
+            _ => self.destination.location,
+        };
+        matches!(location, BrowseLocation::RemoteCatalog(_))
+    }
+
+    pub(super) fn open_catalog(&mut self, path: Vec<BrowsePathSegment>, cx: &mut Context<Self>) {
+        self.catalog_navigation();
+        self.options = BrowseOptions::for_controls(&self.listing.controls);
+        self.catalog_languages_pending = false;
+        if path.is_empty() {
+            self.options.by_author = crate::preferences::current_catalog_grouping(cx) == app_preferences::CatalogGrouping::Author;
+            self.options.languages = crate::preferences::current_catalog_languages(cx).unwrap_or_default();
+        }
+        // Enter the source immediately so loading errors and Back stay inside it.
+        let destination = BrowseDestination::from_path(self.root(), path);
+        self.destination = destination.clone();
+        self.load(destination, false, cx);
+    }
+
     pub(super) fn open_path(&mut self, path: Vec<BrowsePathSegment>, cx: &mut Context<Self>) {
+        self.catalog_navigation();
         self.load(BrowseDestination::from_path(self.root(), path), false, cx);
     }
 
@@ -244,16 +278,36 @@ impl BrowseNavigator {
 
     /// Starts a load in place of any still running; the installed frame
     /// remains painted.
-    fn load(&mut self, destination: BrowseDestination, refresh: bool, cx: &mut Context<Self>) {
+    pub(super) fn load(&mut self, destination: BrowseDestination, refresh: bool, cx: &mut Context<Self>) {
+        if refresh {
+            self.catalog_navigation();
+        }
         let location = destination.location;
+        let remote = matches!(location, BrowseLocation::RemoteCatalog(_));
+        if remote {
+            self.options = BrowseOptions::for_controls(&super::controls::BrowseControls::default());
+            self.search_graph = false;
+        } else if self.kind == BrowseKind::Catalog {
+            #[cfg(all(feature = "graph", not(feature = "kobo")))]
+            {
+                self.search_graph = !self.options.by_author && crate::preferences::current_graph_view(cx);
+            }
+        }
         let query = self.options.backend_query(location, !self.search_graph);
         // Keep invalidations that arrived during this request for a later refresh.
         if !refresh && matches!(&self.load, BrowseLoad::Loading { query: pending, .. } if pending == &query) {
             return;
         }
         self.refresh_pending = false;
-        #[cfg(target_os = "android")]
-        log::info!("Browse request: location={} refresh={} formats={:?} languages={:?} search_length={}", location, refresh, query.file_types, query.languages, query.search.len());
+        if remote
+            && !refresh
+            && self.listing.installed_query.as_ref() != Some(&query)
+            && let Some(mut data) = self.cached_catalog_page(&query)
+        {
+            data.path = destination.path.clone();
+            self.install_listing(destination, false, query, data, cx);
+            return;
+        }
         // Navigation keeps the current frame painted until the next one is
         // ready. A browse query is a local read that returns inside a frame,
         // so covering the grid in the meantime only ever produced a flash —
@@ -298,29 +352,36 @@ impl BrowseNavigator {
                 });
             }),
         };
+        cx.notify();
     }
 
-    fn finish_request(&mut self, mut destination: BrowseDestination, refresh: bool, query: LibraryBrowseQuery, result: Result<LibraryBrowseData, DatabaseError>, cx: &mut Context<Self>) {
-        let refresh = refresh && self.listing.installed_query.as_ref() == Some(&query);
+    fn finish_request(&mut self, mut destination: BrowseDestination, refresh: bool, mut query: LibraryBrowseQuery, result: Result<LibraryBrowseData, DatabaseError>, cx: &mut Context<Self>) {
         self.load = BrowseLoad::Idle;
         match result {
-            Ok(data) => {
-                let left = (self.destination.location != destination.location).then_some(self.destination.location);
-                let path = {
-                    let _stage = Stage::new("initial browse UI installation");
-                    self.listing.install(data, query)
-                };
-                destination.path = path;
-                self.destination = destination;
-                #[cfg(target_os = "android")]
-                log::info!("Browse loaded: location={} children={} books={}", self.destination.location, self.listing.child_count(), self.listing.book_count());
-                cx.emit(Loaded { left, refresh });
+            Ok(mut data) => {
+                let append = self.install_catalog_page(&mut destination, &mut query, &mut data);
+                self.install_listing(destination, refresh || append, query, data, cx);
             }
             Err(error) => {
                 log::warn!("Browse failed for {}: {}", destination.location, error);
-                self.load = BrowseLoad::Failed { message: user_facing_error(&error, text!(browse::could_not_load_this_page_please_try_again)).into() };
+                self.load = BrowseLoad::Failed { message: user_facing_error(&error, text!(browse::could_not_load_this_page_please_try_again)).into(), destination };
             }
         }
+        cx.notify();
+    }
+
+    fn install_listing(&mut self, mut destination: BrowseDestination, refresh: bool, query: LibraryBrowseQuery, mut data: LibraryBrowseData, cx: &mut Context<Self>) {
+        self.load = BrowseLoad::Idle;
+        if self.kind == BrowseKind::Catalog && destination.path.is_empty() {
+            let search = query.search.to_lowercase();
+            data.entries = self.custom_catalogs.iter().filter(|row| row.name.to_lowercase().contains(&search)).cloned().map(BrowseEntry::Link).chain(data.entries.iter().cloned()).collect::<Vec<_>>().into();
+        }
+        let refresh = refresh && self.listing.installed_query.as_ref() == Some(&query);
+        let left = (self.destination.location != destination.location).then_some(self.destination.location);
+        let _stage = Stage::new("initial browse UI installation");
+        destination.path = self.listing.install(data, query);
+        self.destination = destination;
+        cx.emit(Loaded { left, refresh });
         cx.notify();
     }
 }

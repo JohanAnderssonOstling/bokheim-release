@@ -17,7 +17,6 @@ mod view;
 #[cfg(target_arch = "wasm32")]
 mod web_authentication;
 
-use account_contract::StorageUsage;
 use app::AccountStatus;
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Entity, IntoElement, Render, SharedString, Subscription, Window};

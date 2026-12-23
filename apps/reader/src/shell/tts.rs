@@ -6,6 +6,7 @@ use ui_text::text;
 use crate::narration::{NarrationLanguage, NarrationVoice};
 use crate::settings::ReaderSettings;
 pub(crate) mod dock;
+mod licenses;
 mod voice_picker;
 mod voices;
 use audiobook_player::{Playback, PlaybackSource};
@@ -54,6 +55,13 @@ impl Narration {
         let choice = choice.ok_or_else(|| VoiceCatalog::get(cx).status().unwrap_or(text!(reader::no_installed_voice_matches_this_books_language_install_one_in_device_settings)))?;
         let language = match &choice {
             NarrationVoice::Alba | NarrationVoice::George => "en",
+            NarrationVoice::Model(id) => {
+                let model = reader_speech::find_model(id).filter(|model| model.matches_languages(&self.languages)).ok_or(text!(reader::the_selected_local_voice_is_unavailable_for_this_book_choose_another_installed))?;
+                if !reader_speech::is_model_installed(model) {
+                    return Err(text!(reader::download_voice_before_selection));
+                }
+                model.language.as_str()
+            }
             NarrationVoice::Device(id) => {
                 let voice = VoiceCatalog::get(cx).voices().iter().find(|voice| voice.id == *id && reader_speech::voice_matches_languages(voice, &self.languages));
                 voice.map(|voice| voice.language.as_str()).ok_or_else(|| VoiceCatalog::get(cx).status().unwrap_or(text!(reader::the_selected_local_voice_is_unavailable_for_this_book_choose_another_installed)))?
@@ -91,7 +99,11 @@ impl Narration {
         });
         if let Some(choice) = preferred {
             #[cfg(not(target_arch = "wasm32"))]
-            let supported = matches!(choice, NarrationVoice::Device(_)) || supports_languages(&self.languages);
+            let supported = match choice {
+                NarrationVoice::Device(_) => true,
+                NarrationVoice::Model(id) => reader_speech::find_model(id).is_some_and(|model| model.matches_languages(&self.languages)),
+                _ => supports_languages(&self.languages),
+            };
             #[cfg(target_arch = "wasm32")]
             let supported = matches!(choice, NarrationVoice::Device(_));
             if supported {
@@ -101,6 +113,10 @@ impl Narration {
         #[cfg(not(target_arch = "wasm32"))]
         if supports_languages(&self.languages) {
             return Some(NarrationVoice::Alba);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(model) = reader_speech::model_catalogue().iter().find(|model| model.matches_languages(&self.languages) && reader_speech::is_model_installed(model)) {
+            return Some(model.choice());
         }
         self.matching_voices(cx).first().map(|voice| NarrationVoice::Device(voice.id.clone()))
     }

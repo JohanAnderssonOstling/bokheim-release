@@ -1,5 +1,3 @@
-mod performance;
-pub use performance::PerformanceTrace;
 mod api;
 mod assets;
 mod body;

@@ -37,12 +37,12 @@ extern "C" {
     async fn staged_blob(name: &str) -> Result<web_sys::Blob, JsValue>;
     #[wasm_bindgen(catch, js_name = openStaged)]
     async fn open_staged(name: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(js_name = closeStaged)]
-    fn close_staged(name: &str);
+    #[wasm_bindgen(catch, js_name = closeStaged)]
+    fn close_staged(name: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(catch, js_name = readStaged)]
     fn read_staged(name: &str, offset: f64, bytes: &mut [u8]) -> Result<usize, JsValue>;
-    #[wasm_bindgen(js_name = retireStaged)]
-    fn retire_staged(name: &str);
+    #[wasm_bindgen(catch, js_name = retireStaged)]
+    fn retire_staged(name: &str) -> Result<(), JsValue>;
 }
 fn js_error(error: JsValue) -> StorageError {
     error.into()
@@ -404,6 +404,14 @@ pub struct FileReader {
 }
 
 impl FileReader {
+    /// Read at an offset without changing this reader's cursor.
+    pub fn read_at(&self, offset: u64, bytes: &mut [u8]) -> std::io::Result<usize> {
+        if !on_storage_thread() {
+            return Err(Error::other("synchronous asset reads require the storage executor"));
+        }
+        read_staged(&self.physical, offset as f64, bytes).map_err(js_error).map_err(Error::other)
+    }
+
     /// Copy an already verified, immutable generation without hashing it again.
     pub async fn copy_verified_to(&self, name: &str, checksum: ContentHash) -> Result<(FileWriter, ContentHash), StorageError> {
         let physical = self.physical.clone();
@@ -504,22 +512,27 @@ impl Drop for FileReader {
                 true
             });
             if last && !WRITING.with(|files| files.borrow().contains(&physical)) {
-                close_staged(&physical);
+                close(&physical);
             }
         });
     }
 }
 
+fn close(physical: &str) {
+    if let Err(error) = close_staged(physical) {
+        log::warn!("Could not close asset file {physical}: {}", storage_js_error(error));
+    }
+}
+
 fn retire(physical: String) {
-    retire_staged(&physical);
+    if let Err(error) = retire_staged(&physical) {
+        log::warn!("Could not retire asset file {physical}: {}", storage_js_error(error));
+    }
 }
 
 impl std::io::Read for FileReader {
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-        if !on_storage_thread() {
-            return Err(Error::other("synchronous asset reads require the storage executor"));
-        }
-        let count = read_staged(&self.physical, self.position as f64, bytes).map_err(js_error).map_err(Error::other)?;
+        let count = self.read_at(self.position, bytes)?;
         self.position += count as u64;
         Ok(count)
     }
@@ -636,7 +649,7 @@ impl Drop for FileWriter {
             if !committed {
                 retire(physical);
             } else if !READ_HANDLES.with(|handles| handles.borrow().contains_key(&physical)) {
-                close_staged(&physical);
+                close(&physical);
             }
         });
     }
@@ -719,17 +732,6 @@ where
         Ok(())
     })
     .await?
-}
-
-pub fn remove_file(name: &str) -> Result<bool, StorageError> {
-    let previous = physical_name(name)?;
-    let existed = previous.is_some();
-    // Publish the deletion in the durable index.
-    with_index(|index| index.execute(include_str!("sql/web_storage/remove_file_delete.sql"), [name]))?;
-    if let Some(previous) = previous {
-        retire(previous);
-    }
-    Ok(existed)
 }
 
 pub fn file_exists(name: &str) -> Result<bool, StorageError> {

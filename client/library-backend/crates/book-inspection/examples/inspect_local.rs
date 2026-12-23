@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             };
             println!(
                 "{}",
-                serde_json::json!({"file":name, "title":book.title, "isbns":book.book.identifiers.iter().filter(|id| id.scheme() == &book_model::Scheme::Isbn && id.scope() == book_model::Scope::Book).filter_map(|id| id.canonical_value()).collect::<Vec<_>>(), "reference_isbns":book.book.identifiers.iter().filter(|id| id.scheme() == &book_model::Scheme::Isbn && id.scope() == book_model::Scope::Edition).filter_map(|id| id.canonical_value()).collect::<Vec<_>>(), "usable_lcc":book.book.subjects.iter().filter(|s| s.authority() == Some("lcc")).filter_map(|s| s.code()).filter(|code| book_inspection::evidence::usable_lcc(code)).collect::<Vec<_>>(), "lcc":book.book.subjects.iter().filter(|s| s.authority() == Some("lcc")).filter_map(|s| s.code()).collect::<Vec<_>>()})
+                serde_json::json!({"file":name, "collections":book.book.collections, "title":book.title, "isbns":book.book.identifiers.iter().filter(|id| id.scheme() == &book_model::Scheme::Isbn && id.scope() == book_model::Scope::Book).filter_map(|id| id.canonical_value()).collect::<Vec<_>>(), "reference_isbns":book.book.identifiers.iter().filter(|id| id.scheme() == &book_model::Scheme::Isbn && id.scope() == book_model::Scope::Edition).filter_map(|id| id.canonical_value()).collect::<Vec<_>>(), "usable_lcc":book.book.subjects.iter().filter(|s| s.authority() == Some("lcc")).filter_map(|s| s.code()).filter(|code| book_inspection::evidence::usable_lcc(code)).collect::<Vec<_>>(), "lcc":book.book.subjects.iter().filter(|s| s.authority() == Some("lcc")).filter_map(|s| s.code()).collect::<Vec<_>>()})
             );
             Ok(())
         })();

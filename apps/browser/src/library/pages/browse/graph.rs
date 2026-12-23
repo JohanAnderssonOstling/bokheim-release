@@ -106,7 +106,6 @@ pub(super) struct BrowseGraph {
     layout_revision: u64,
     layout_key: Option<GraphKey>,
     layout_request: Option<Task<()>>,
-    layout_failure: Option<(GraphKey, SharedString)>,
     drawn: Option<CachedGraph>,
     /// The next arrow-key selection to centre after its children have loaded.
     center_for: Option<BrowseLocation>,
@@ -140,7 +139,6 @@ impl BrowseGraph {
             layout_revision: 0,
             layout_key: None,
             layout_request: None,
-            layout_failure: None,
             drawn: None,
             center_for: None,
             camera_placed: false,
@@ -151,6 +149,9 @@ impl BrowseGraph {
     /// A new listing replaces the hierarchy when its query changed or it was
     /// refreshed; a new root also resets the expanded branches.
     fn listing_loaded(&mut self, refresh: bool, cx: &mut Context<Self>) {
+        if self.navigator.read(cx).is_remote() {
+            return;
+        }
         let navigator = self.navigator.read(cx);
         let query = navigator.child_query(navigator.root());
         let opened: Vec<_> = std::iter::once(navigator.root()).chain(navigator.destination.path.iter().map(|crumb| crumb.id)).collect();
@@ -327,7 +328,7 @@ impl BrowseGraph {
         let graph = div().size_full().track_focus(&self.focus).on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| focus.focus(window, cx)).key_context("NavigationKeys").on_action(cx.listener(Self::on_navigation_key)).child(graph);
         let graph = crate::library::pages::with_retry_banner(
             graph.into_any_element(),
-            self.layout_failure.as_ref().map(|(_, error)| error.clone()).or_else(|| self.hierarchy.as_ref().and_then(|result| result.as_ref().err()).cloned()),
+            self.hierarchy.as_ref().and_then(|result| result.as_ref().err()).cloned(),
             "retry-graph-expansion",
             cx.listener(|graph, _, _, cx| {
                 graph.invalidate_layout();
@@ -341,7 +342,6 @@ impl BrowseGraph {
     fn invalidate_layout(&mut self) {
         self.layout_revision = self.layout_revision.wrapping_add(1);
         self.layout_key = None;
-        self.layout_failure = None;
     }
 
     fn on_navigation_key(&mut self, key: &NavigationKey, _window: &mut Window, cx: &mut Context<Self>) {
@@ -427,7 +427,7 @@ impl BrowseGraph {
         let font_family = Theme::global(cx).font_family.clone();
         let key = GraphKey { revision: self.layout_revision, root, root_label: root_label.to_string(), path: path.clone(), compact, rem_size: window.rem_size(), font_family };
         self.layout_key = Some(key.clone());
-        let needs_layout = self.drawn.as_ref().is_none_or(|drawn| drawn.key != key) && self.layout_failure.as_ref().is_none_or(|(failed, _)| *failed != key);
+        let needs_layout = self.drawn.as_ref().is_none_or(|drawn| drawn.key != key);
         // Keep a single layout in flight. New inputs replace the desired key;
         // a stale result is discarded before the newest graph is scheduled.
         if needs_layout
@@ -443,23 +443,13 @@ impl BrowseGraph {
                     size(f32::from(measured.width), f32::from(measured.height))
                 })
                 .collect();
-            self.layout_failure = None;
             let layout = cx.background_executor().spawn(async move { graph_layout(&tree, selection, &root_sides, &sizes, &params) });
             self.layout_request = Some(cx.spawn(async move |graph, cx| {
-                let result = layout.await;
+                let layout = layout.await;
                 let _ = graph.update(cx, |graph, cx| {
                     graph.layout_request = None;
                     if graph.layout_key.as_ref() == Some(&key) {
-                        match result {
-                            Ok(layout) => {
-                                graph.layout_failure = None;
-                                graph.drawn = Some(CachedGraph { key, layout: Arc::new(layout), entries: Arc::new(entries) });
-                            }
-                            Err(error) => {
-                                log::error!("Could not lay out browse graph: {error}");
-                                graph.layout_failure = Some((key, text!(browse::could_not_arrange_graph).into()));
-                            }
-                        }
+                        graph.drawn = Some(CachedGraph { key, layout: Arc::new(layout), entries: Arc::new(entries) });
                     }
                     cx.notify();
                 });
@@ -496,7 +486,8 @@ impl BrowseGraph {
                 })
                 .into_any_element()
         };
-        div().size_full()
+        div()
+            .size_full()
             // Layout changes can move the first-clicked label before the second release.
             .on_mouse_up(
                 gpui::MouseButton::Left,
@@ -609,11 +600,5 @@ fn graph_tree(
     if ancestor != 0 {
         return None;
     }
-    match GraphTree::new(parents) {
-        Ok(tree) => Some((tree, entries, selection, root_sides)),
-        Err(error) => {
-            log::error!("Could not build browse graph: {error}");
-            None
-        }
-    }
+    Some((GraphTree::new(parents), entries, selection, root_sides))
 }

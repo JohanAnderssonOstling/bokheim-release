@@ -99,10 +99,6 @@ pub(crate) async fn write_thumbnail(handle: &Handle, book: BookId, bytes: Vec<u8
     if replace_existing { writer.commit(&name).await } else { writer.commit_if_absent(&name).await }.map_err(AssetStoreError::other)
 }
 
-pub(crate) fn remove_thumbnail(handle: &Handle, book: BookId) -> Result<bool, AssetStoreError> {
-    client_platform_web::web_storage::remove_file(&thumbnail_name(handle, book)).map_err(AssetStoreError::other)
-}
-
 pub(crate) fn thumbnail_exists(handle: &Handle, book: BookId) -> Result<bool, AssetStoreError> {
     client_platform_web::web_storage::file_exists(&thumbnail_name(handle, book)).map_err(AssetStoreError::other)
 }

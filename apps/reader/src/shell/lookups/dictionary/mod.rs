@@ -3,7 +3,7 @@ use ui_text::text;
 
 use crate::shell::source::{self, Placement as SourcePlacement};
 
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 use content_address::BookId;
 use dictionary::{Client as DictionaryClient, Definition as DictionaryDefinition, DictionaryLookup, OperationResult as DictionaryResult};
@@ -168,6 +168,8 @@ impl LookupResults {
 pub(crate) struct DictionaryPopup {
     translation: Option<Entity<super::translation::TranslationPopup>>,
     selection: LookupSelection,
+    pending_selection: Option<LookupSelection>,
+    summary_tasks: HashMap<usize, Task<()>>,
     backend: Option<Rc<dyn DictionaryClient>>,
     settings: Option<(Entity<DictionarySettings>, Entity<PopoverState>)>,
     query: String,
@@ -236,6 +238,8 @@ impl DictionaryPopup {
         Self {
             translation: None,
             selection: LookupSelection::Dictionary(0),
+            pending_selection: None,
+            summary_tasks: HashMap::new(),
             backend: None,
             settings: None,
             query,
@@ -277,6 +281,8 @@ impl DictionaryPopup {
         let source = languages.source.as_ref().map(ToString::to_string).into_iter().collect::<Vec<_>>();
         if self.languages != source || self.wikipedia.target.as_ref() != Some(&languages.target) {
             self._wikipedia_task = Task::ready(());
+            self.summary_tasks.clear();
+            self.pending_selection = None;
             self.wikipedia = Lookup { target: Some(languages.target.clone()), ..Lookup::default() };
             self.languages = source;
         }
@@ -362,19 +368,33 @@ impl DictionaryPopup {
         if !self.results().entries.contains(&selected) {
             return;
         }
+        self.pending_selection = None;
+        if let LookupSelection::Wikipedia(index) = selected {
+            if self.wikipedia.entries.get(index).is_some_and(|entry| matches!(entry.summary, LookupState::Idle | LookupState::Loading)) {
+                self.pending_selection = Some(selected);
+                self.wikipedia_hit(index, cx);
+                return;
+            }
+            self.wikipedia.selected = index;
+        }
         self.selection = selected;
         self.definitions_scroll.set_offset(Point::default());
-        if let LookupSelection::Wikipedia(index) = selected
-            && (index != self.wikipedia.selected || self.wikipedia.entries.get(index).is_some_and(|entry| matches!(entry.summary, LookupState::Idle)))
-        {
-            self.wikipedia_hit(index, cx);
-        }
+        self.prefetch_next_result(cx);
         cx.notify();
+    }
+
+    fn prefetch_next_result(&mut self, cx: &mut Context<Self>) {
+        let results = self.results();
+        if let Some(LookupSelection::Wikipedia(index)) = results.entries.get(results.index + 1) {
+            self.wikipedia_hit(*index, cx);
+        }
     }
 
     fn refresh_wikipedia(&mut self, cx: &mut Context<Self>) {
         if !self.wikipedia_eligible() {
             self._wikipedia_task = Task::ready(());
+            self.summary_tasks.clear();
+            self.pending_selection = None;
             self.wikipedia.cancel();
         } else if matches!(self.wikipedia.state, LookupState::Idle) {
             self.start_wikipedia(cx);
@@ -387,17 +407,13 @@ impl DictionaryPopup {
         if !self.wikipedia_eligible() || index >= self.wikipedia.entries.len() {
             return;
         }
-        self._wikipedia_task = Task::ready(());
-        self.wikipedia.cancel();
-        self.wikipedia.selected = index;
-        self.definitions_scroll.set_offset(Point::default());
         let entry = &mut self.wikipedia.entries[index];
         if matches!(entry.summary, LookupState::Idle) {
             let Some(client) = self.wikipedia_client.clone() else { return };
             entry.summary = LookupState::Loading;
             let title = entry.article.title.clone();
             let language = entry.article.language.clone();
-            self._wikipedia_task = cx.spawn(async move |this, cx| {
+            let task = cx.spawn(async move |this, cx| {
                 let result = client.lookup_wikipedia(title, vec![language]).await;
                 let _ = this.update(cx, |this, cx| {
                     let entry = &mut this.wikipedia.entries[index];
@@ -409,9 +425,13 @@ impl DictionaryPopup {
                         Err(error) => LookupState::Failed(error),
                         _ => LookupState::Ready,
                     };
+                    if this.pending_selection == Some(LookupSelection::Wikipedia(index)) {
+                        this.select_result(LookupSelection::Wikipedia(index), cx);
+                    }
                     cx.notify();
                 });
             });
+            self.summary_tasks.insert(index, task);
         }
         cx.notify();
     }
@@ -421,7 +441,8 @@ impl DictionaryPopup {
         if results.entries.len() < 2 {
             return;
         }
-        let index = (results.index as isize + delta).rem_euclid(results.entries.len() as isize) as usize;
+        let current = self.pending_selection.and_then(|selected| results.entries.iter().position(|entry| *entry == selected)).unwrap_or(results.index);
+        let index = (current as isize + delta).rem_euclid(results.entries.len() as isize) as usize;
         self.select_result(results.entries[index], cx);
         // Keep focus in the popup while the selected article is being fetched.
         if self.wikipedia.is_loading() {
@@ -481,7 +502,7 @@ impl DictionaryPopup {
                 if matches!(this.selection, LookupSelection::Wikipedia(_)) {
                     this.select_result(LookupSelection::Wikipedia(0), cx);
                 } else {
-                    this.wikipedia_hit(0, cx);
+                    this.prefetch_next_result(cx);
                 }
                 cx.notify();
             });
@@ -569,6 +590,7 @@ impl Render for DictionaryPopup {
         }
         let total = results.entries.len();
         let mut heading = div().w_full().min_w_0().flex_none().flex().flex_col().gap(px(8.0));
+        let mut toolbar = components::row(8.0).w_full();
         if total > 1 {
             let choices = results
                 .entries
@@ -579,7 +601,7 @@ impl Render for DictionaryPopup {
                     LookupSelection::Translation => text!(reader::mymemory).to_owned(),
                 })
                 .collect::<Vec<_>>();
-            let trigger = components::action_button("lookup-counter", format!("{}/{}", results.index + 1, total)).w_full().debug_selector(|| "lookup-counter".into());
+            let trigger = components::toolbar_button("lookup-counter").label(format!("{}/{}", results.index + 1, total)).w_full().debug_selector(|| "lookup-counter".into());
             let entries = results.entries;
             let counter = components::SearchablePicker::new(choices, text!(reader::filter_results)).selected(results.index).popover(
                 "lookup-results",
@@ -595,22 +617,18 @@ impl Render for DictionaryPopup {
                 },
                 |_, _, _| {},
             );
-            heading = heading.child(
-                components::row(8.0)
-                    .w_full()
-                    .child(
-                        components::icon_button("lookup-previous", text!(reader::previous_result), IconName::ChevronLeft)
-                            .debug_selector(|| "lookup-previous".into())
-                            .on_click(cx.listener(|this, _, window, cx| this.navigate_result(-1, window, cx))),
-                    )
-                    .child(div().flex_1().min_w_0().child(counter))
-                    .child(components::icon_button("lookup-next", text!(reader::next_result), IconName::ChevronRight).debug_selector(|| "lookup-next".into()).on_click(cx.listener(|this, _, window, cx| this.navigate_result(1, window, cx)))),
-            );
+            toolbar = toolbar
+                .child(
+                    components::icon_button("lookup-previous", text!(reader::previous_result), IconName::ChevronLeft)
+                        .debug_selector(|| "lookup-previous".into())
+                        .on_click(cx.listener(|this, _, window, cx| this.navigate_result(-1, window, cx))),
+                )
+                .child(div().flex_1().min_w_0().child(counter))
+                .child(components::icon_button("lookup-next", text!(reader::next_result), IconName::ChevronRight).debug_selector(|| "lookup-next".into()).on_click(cx.listener(|this, _, window, cx| this.navigate_result(1, window, cx))));
         }
         let settings = self.backend.is_some().then(|| {
             components::icon_button("dictionary-settings", text!(reader::dictionary_settings), IconName::Settings).debug_selector(|| "dictionary-settings".into()).on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
         });
-        let close = (self.translation.is_some() && !components::touch_ui()).then(|| components::icon_button("translation-close", text!(reader::close_translation), IconName::Close).on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))));
         let translation_actions = self.translation.as_ref().filter(|_| showing_translation).map(|translation| translation.update(cx, |translation, cx| translation.header_actions(window, cx)));
         let mut actions = Vec::new();
         if let Some(article) = wikipedia {
@@ -623,8 +641,14 @@ impl Render for DictionaryPopup {
             );
             actions.extend(source::actions(Some(&article.url), SourcePlacement::Lookup, window, cx));
         }
-        heading = heading
-            .child(components::row(8.0).child(div().flex_1().min_w_0().overflow_hidden().child(components::section_title(title).truncate().line_clamp(1))).children(actions).children(translation_actions).children(settings).children(close));
+        let title = div().flex_1().min_w_0().overflow_hidden().child(components::section_title(html_dom::collapse_whitespace(&title)).truncate().line_clamp(1));
+        let target_picker = self.translation.as_ref().filter(|_| showing_translation).map(|translation| translation.update(cx, |translation, cx| translation.target_picker(window, cx)));
+        let title = components::row(8.0).flex_1().min_w_0().child(title).children(target_picker);
+        if total > 1 {
+            heading = heading.child(toolbar.children(actions).children(translation_actions).children(settings)).child(title);
+        } else {
+            heading = heading.child(toolbar.child(title).children(actions).children(translation_actions).children(settings));
+        }
         let definitions = div().id("dictionary-definitions").debug_selector(|| "dictionary-definitions".into()).track_scroll(&self.definitions_scroll).min_w_0().min_h_0().overflow_y_scroll().child(definitions);
         self.render_popup(heading.into_any_element(), definitions.into_any_element(), window, cx).into_any_element()
     }
@@ -635,6 +659,7 @@ impl DictionaryPopup {
         let size = size(components::width_in_ch(LOOKUP_POPUP_WIDTH_CH, window), px(LOOKUP_POPUP_MAX_HEIGHT));
         let selector = if self.translation.is_some() { "translation-popup" } else { "dictionary-popup" };
         let surface = components::popup_surface(size, None, window, cx)
+            .when(!components::touch_ui(), |surface| surface.w_auto().max_w(size.width.min((window.safe_viewport_bounds().size.width - px(2.0 * components::SPACE_MD)).max(px(0.0)))))
             .debug_selector(move || selector.into())
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
                 if !this.definitions_scroll.bounds().contains(&event.position) {

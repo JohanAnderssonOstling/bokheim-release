@@ -66,6 +66,9 @@ The component text view now displays literal text through `TextView::plain` and 
 - Popovers, dropdowns, and context menus use centered overlays on touch platforms, including Kobo; native touch menus also use larger rows. Scrollable menus keep their intrinsic height up to the safe viewport edges instead of the previous half-window/450 px limit.
 
 - Password reveal controls are persistent toggles with keyboard focus and Show/Hide tooltips. The input state owns visibility; setting its mask does not require a window.
+- Notification lists add the window's safe-area and keyboard insets to their margins, so toasts stay clear of Android and iOS system bars and cutouts.
+- Sheets pad their outer edges by the safe-area insets, so bottom sheets clear the navigation bar and side or top sheets the status bar; their background still reaches the screen edge.
+- The tooltip overlay paints at the highest deferred priority, so tooltips stay above application popups that use their own priorities (the reader's lookup popup uses 10).
 
 - Removed the component HTML/Markdown parsers, minifier, rich-text AST/rendering, inline images, code blocks, extension callbacks, and background parsing channels. Their direct `markdown`, `html5ever`, `markup5ever_rcdom`, `chrono`, `futures`, `async-channel`, and `smol` dependencies are removed. Plain text is available synchronously for first layout and copying.
 - Removed code-editor mode, syntax highlighters, language registries, grammar/query files, incremental/background syntax parsing, syntax-derived folding, syntax theme configuration, and all Tree-sitter features/dependencies. Normal single-line, multiline, auto-grow, undo/redo, IME, selection, and explicit search/decorations remain. Soft-wrapping and display-coordinate infrastructure stay shared with ordinary inputs.

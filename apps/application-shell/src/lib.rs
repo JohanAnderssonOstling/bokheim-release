@@ -131,7 +131,6 @@ impl ApplicationPane {
             let active_library = root.reader_session().map(|reader| reader.locator.library_id());
             let active_removed = active_reader_library_is_missing(active_library, |library_id| browser.read(cx).contains_library(library_id, cx));
             if active_removed {
-                log::warn!("an open book's library was deleted; returning to the library browser");
                 root.return_to_library(window, cx);
             }
             root.save_navigation(cx);
@@ -419,6 +418,10 @@ impl ApplicationPane {
 
     pub fn return_to_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.opening = None;
+        #[cfg(not(feature = "mobile"))]
+        if self.reader.is_some() && window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
         self.reader = None;
         trim_unused_images_after_transition(window);
         self.save_navigation(cx);
@@ -561,6 +564,10 @@ impl Render for ApplicationPane {
             .as_ref()
             .filter(|audio| player_page.is_none() && !matches!(&self.reader, Some(ReaderState::Open { session, .. }) if session.locator == audio.locator))
             .map(|audio| AnyView::from(audio.dock.clone()));
+        if let Some(audio) = &self.audiobook {
+            audio.dock.update(cx, |dock, cx| dock.set_visible(footer.is_some(), window, cx));
+            audio.player.update(cx, |player, cx| player.set_visible(player_page.is_some(), window, cx));
+        }
         let embedded_reader = self.split_enabled && browser_ui::independent_panes_available() && !ui_components::uses_mobile_navigation(window);
         self.browser.update(cx, |browser, cx| browser.set_content_footer(footer.clone().filter(|_| self.reader_view().is_none() || embedded_reader), cx));
         let reader_surface = self.reader_view().filter(|_| embedded_reader).map(|reader| AnyView::from(reader.clone()));

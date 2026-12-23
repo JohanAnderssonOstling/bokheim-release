@@ -1,13 +1,9 @@
 //! Selection transfer planning and cleanup.
 
 use crate::library::LibraryHandle;
-use crate::{BookId, LibraryError};
+use crate::LibraryError;
 
 impl LibraryHandle {
-    pub async fn book_storage_titles(&self, books: Vec<BookId>) -> Result<Vec<(BookId, String)>, LibraryError> {
-        self.database().query(move |database| database.book_storage_titles(&books)).await
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn transfer_plan(&self, selection: library_database::transfer::TransferSelection) -> Result<library_database::transfer::TransferPlan, LibraryError> {
         self.database().query(move |database| database.transfer_plan(selection)).await

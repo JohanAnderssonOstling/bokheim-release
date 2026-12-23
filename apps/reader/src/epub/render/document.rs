@@ -47,7 +47,7 @@ impl EpubDocument {
             )
             .on_click(cx.listener(|reader, event, window, cx| {
                 if chrome::is_page_tap(event) {
-                    reader.handle_document_tap(event.position(), window, cx);
+                    reader.handle_document_tap(event.position(), None, window, cx);
                 }
             }))
             // Resolve the clicked word before the context-menu wrapper. A click
@@ -123,6 +123,14 @@ impl ReaderView {
             let actions = self.context_actions_at(position, cx);
             self.show_context_sheet(actions, cx);
             true
+        } else if self.document.epub().renderer.read(cx).has_text_selection() {
+            let hit = self.document.epub().renderer.read(cx).content_at(position);
+            if hit.table || hit.image || hit.equation || self.document.epub().renderer.read(cx).link_href_at(position).is_some() {
+                return false;
+            }
+            self.document.epub_mut().touch_selection.active = true;
+            cx.notify();
+            true
         } else {
             false
         }
@@ -166,10 +174,10 @@ impl ReaderView {
             ]);
         }
         if hit.image {
-            let mut image_actions = vec![
-                ContextAction { label: text!(common::open_image), icon: "icons/image.svg", command: ContextCommand::OpenImage(position) },
-                ContextAction { label: text!(common::copy_image), icon: "icons/copy.svg", command: ContextCommand::CopyImage(position) },
-            ];
+            let mut image_actions = vec![ContextAction { label: text!(common::open_image), icon: "icons/image.svg", command: ContextCommand::OpenImage(position) }];
+            if components::image_copying_available() {
+                image_actions.push(ContextAction { label: text!(common::copy_image), icon: "icons/copy.svg", command: ContextCommand::CopyImage(position) });
+            }
             if components::image_saving_available() {
                 image_actions.push(ContextAction { label: text!(common::save_image), icon: "icons/arrow-down.svg", command: ContextCommand::SaveImage(position) });
             }

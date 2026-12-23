@@ -16,5 +16,5 @@ pub(crate) mod reading_ruler;
 mod screenshot;
 pub(crate) mod sidebar;
 mod source;
-#[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+#[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
 pub(crate) mod tts;

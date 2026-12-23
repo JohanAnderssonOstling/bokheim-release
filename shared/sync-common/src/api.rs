@@ -64,12 +64,21 @@ pub mod assets {
         pub reason: BlobManifestRejectionReason,
     }
 
+    /// A book the account already holds, with the server's size and checksum
+    /// for the bytes it keeps under that identity.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct OwnedBlob {
+        pub book_id: BookId,
+        pub size_bytes: u64,
+        pub byte_checksum: content_address::ContentHash,
+    }
+
     /// Every requested book identity appears once across these three collections.
     /// `upload` means the bytes still require the ordinary quota-checked upload
     /// admission path, even when another account stores the same blob.
     #[derive(Debug, Default, PartialEq, Eq)]
     pub struct BlobManifestResponse {
-        pub owned: Vec<BookId>,
+        pub owned: Vec<OwnedBlob>,
         pub upload: Vec<BookId>,
         pub rejected: Vec<RejectedBlobManifestEntry>,
     }
@@ -84,7 +93,7 @@ pub mod assets {
         if requested.len() != request.blobs.len() {
             return Err(invalid_manifest("blob manifest contains duplicate hashes"));
         }
-        let classified = response.owned.iter().chain(&response.upload).chain(response.rejected.iter().map(|entry| &entry.book_id));
+        let classified = response.owned.iter().map(|entry| &entry.book_id).chain(&response.upload).chain(response.rejected.iter().map(|entry| &entry.book_id));
         let mut unique = HashSet::with_capacity(requested.len());
         for hash in classified {
             if !requested.contains(hash) || !unique.insert(*hash) {
@@ -113,10 +122,10 @@ pub mod assets {
         pub book_ids: Vec<BookId>,
     }
 
+    /// Requested covers that are left out are ones the server lacks.
     #[derive(Debug, PartialEq, Eq)]
     pub struct ThumbnailBatchDownloadResponse {
         pub thumbnails: Vec<ThumbnailBatchDownloadEntry>,
-        pub missing: Vec<BookId>,
     }
 
     pub type ThumbnailBatchDownloadEntry = ThumbnailBatchEntry;

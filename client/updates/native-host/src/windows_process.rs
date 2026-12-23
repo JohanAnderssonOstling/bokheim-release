@@ -91,10 +91,9 @@ pub fn enter(data: &Path) -> Result<Option<Entry>, UpdateError> {
 fn cleanup_helpers(data: &Path) {
     let Ok(entries) = fs::read_dir(data.join("updates/helpers")) else { return };
     for entry in entries.flatten() {
+        // A helper still in use is removed on a later start.
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            if let Err(error) = fs::remove_dir_all(entry.path()) {
-                log::debug!("old update helper cleanup will retry: {error}");
-            }
+            let _ = fs::remove_dir_all(entry.path());
         }
     }
     let _ = fs::remove_file(owner(data));

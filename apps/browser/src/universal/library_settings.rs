@@ -17,8 +17,6 @@ use std::path::PathBuf;
 use ui_components::{self as components, user_facing_error};
 use ui_text::text;
 
-#[cfg(all(feature = "filesystem-libraries", not(target_arch = "wasm32")))]
-use components::SettingsControlWidth;
 use components::{LibraryStatusTone, LibraryTableLayout};
 
 enum Feedback {
@@ -151,35 +149,43 @@ impl LibrarySettings {
     /// The libraries this device holds: what each occupies, what it is doing,
     /// and where it stands with the account.
     ///
-    /// The section opens with where a new library is put, because that setting
+    /// The section closes with where a new library is put, because that setting
     /// is about this list — it decides where the next row in it will live — and
     /// a "Library storage" group of its own separated it from the only thing it
-    /// refers to.
+    /// refers to. It is a setting row like any other: the path is a value, and
+    /// Change is what opens the folder picker.
     fn libraries_section(&self, compact: bool, window: &Window, theme: components::BrowserTheme, cx: &Context<Self>) -> Div {
         let overview = self.state.read(cx).overview();
         let rows = self.library_rows(&overview, cx);
         #[cfg(all(feature = "filesystem-libraries", not(target_arch = "wasm32")))]
-        let location = self.default_library_location.clone().map(|path| {
-            let choose = components::browser_settings_path_button("default-library-location", client_platform_runtime::filesystem::display_path(&path)).on_click(cx.listener(|page, _, _, cx| page.choose_library_location(cx)));
-            components::settings_field(text!(account::default_location_for_new_libraries), SettingsControlWidth::Full, theme).child(choose)
-        });
+        let location = {
+            // The saved location is read once; a failed read reports itself
+            // below and leaves the row choosable.
+            let failed = matches!(self.feedback, Some(Feedback::Error(_)));
+            let path = self.default_library_location.as_deref().map(client_platform_runtime::filesystem::display_path);
+            let placeholder = if failed { text!(common::unavailable) } else { text!(common::loading) };
+            let change = components::action_button("change-library-location", text!(account::change_library_location))
+                .disabled(path.is_none() && !failed)
+                .on_click(cx.listener(|page, _, _, cx| page.choose_library_location(cx)));
+            let value = components::browser_settings_path_value("default-library-location", path.as_deref(), placeholder, change, theme);
+            Some(components::browser_settings_compact_row(text!(account::new_libraries_are_saved_in), value, theme))
+        };
         #[cfg(not(all(feature = "filesystem-libraries", not(target_arch = "wasm32"))))]
         let location: Option<Div> = None;
-        let has_location = location.is_some();
         let feedback = match &self.feedback {
             Some(Feedback::Error(error)) => Some(components::compact_alert(Alert::error("library-settings-error", error.clone())).into_any_element()),
             Some(Feedback::Message(message)) => Some(components::compact_alert(Alert::new("library-settings-message", message.clone())).into_any_element()),
             None => None,
         };
-        let libraries = components::settings_section(theme).children(location).children(feedback.map(|feedback| components::settings_block().child(feedback)));
+        let libraries = components::settings_fieldset(text!(common::libraries), theme).children(feedback.map(|feedback| components::settings_block().child(feedback)));
 
         if rows.is_empty() {
-            return libraries.child(components::library_usage_empty(text!(account::no_local_libraries), theme).when(!has_location, |row| row.border_t_0()));
+            return libraries.child(components::library_usage_empty(text!(account::no_local_libraries), theme)).children(location);
         }
         let mut table = div();
         let layout = LibraryTableLayout::new(compact);
         let header = layout.header([text!(common::library), text!(account::local_storage), text!(account::status), text!(account::cloud)], theme);
-        table = table.child(header.when(!has_location, |row| row.border_t_0()));
+        table = table.child(header);
         for row in &rows {
             let local_bytes = row.local_bytes.map(format_storage_bytes).unwrap_or_else(|| if row.status.state == LibrarySyncState::Unavailable { text!(common::unavailable).to_owned() } else { "—".to_owned() });
             let (status, status_color) = match row.status.state {
@@ -218,6 +224,7 @@ impl LibrarySettings {
                 CloudStorageBlocker::SignInRequired => text!(account::sign_in_to_use_cloud_storage),
                 CloudStorageBlocker::LibrarySizePending => text!(account::checking_the_library_size_before_adding_it_to_cloud_storage),
                 CloudStorageBlocker::QuotaPending => text!(account::checking_available_cloud_storage),
+                CloudStorageBlocker::QuotaUnavailable => text!(account::could_not_refresh_your_account_and_libraries_please_try_again),
                 CloudStorageBlocker::PendingBooksUnknown => text!(account::checking_books_waiting_for_cloud_storage),
                 CloudStorageBlocker::InsufficientCapacity => text!(account::not_enough_cloud_storage_free_space_or_keep_this_library_local_only),
             });
@@ -254,10 +261,10 @@ impl LibrarySettings {
                     cell.child(more)
                 })
             };
-            let library_row = layout.row([title, local_size, status, cloud, menu], theme);
+            let library_row = layout.row([title, local_size, status, cloud, menu]);
             table = table.child(library_row).children(cloud_hint);
         }
-        libraries.pb_0().child(layout.viewport(table, window))
+        libraries.child(layout.viewport(table, window)).children(location)
     }
 
     /// Lists the library's files that could not be imported.

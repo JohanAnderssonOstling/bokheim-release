@@ -230,7 +230,7 @@ async fn metadata_miss_still_downloads_direct_artwork_and_preserves_newer_local_
         published: PublishedStagedBook { physical_size_bytes: None, name: "book.epub".into(), relative_path: "/book.epub".into(), published: false, fingerprint: None },
     };
     db.run(move |database| database.register_book(owned_import, false, None)).await.unwrap();
-    db.run(move |database| database.complete_thumbnail_work(&hash, false)).await.unwrap();
+    db.run(move |database| database.thumbnail_without_cover(&hash)).await.unwrap();
 
     lane.enrich_books(None).await.unwrap();
     lane.fill_covers(None).await.unwrap();

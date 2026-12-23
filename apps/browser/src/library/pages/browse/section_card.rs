@@ -26,16 +26,17 @@ pub(super) struct SectionCard {
     events: BrowseEvents,
     id: String,
     child_icon: components::NavigationIcon,
+    catalog: bool,
     parent: BrowseRow,
     flow: Entity<Paginator>,
     items: Rc<BrowseItems>,
 }
 
 impl SectionCard {
-    pub(super) fn new(events: BrowseEvents, section: BrowseSection, kind: BrowseKind, commands: BookCommands, selection: Entity<BrowseSelection>, position: Option<PaginatorPosition>, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(events: BrowseEvents, section: BrowseSection, kind: BrowseKind, catalog: bool, commands: BookCommands, selection: Entity<BrowseSelection>, position: Option<PaginatorPosition>, cx: &mut Context<Self>) -> Self {
         let BrowseSection { parent, entries } = section;
         let id = format!("{}-section-{}", kind.list_prefix(), parent.id);
-        let child_icon = kind.child_icon();
+        let child_icon = if catalog { components::NavigationIcon::Building2 } else { kind.child_icon() };
         let items = BrowseItems::new(entries, parent.id);
         let owner = cx.weak_entity();
         let menu_events = events.clone();
@@ -65,7 +66,7 @@ impl SectionCard {
         });
         selection.update(cx, |selection, cx| selection.restore_paginator(flow.clone(), &items, cx));
         BrowseSelection::track_paginator(&selection, &flow, cx, |card, _| card.items.clone()).detach();
-        Self { events, id, child_icon, parent, flow, items }
+        Self { events, id, child_icon, catalog, parent, flow, items }
     }
 
     pub(super) fn position(&self, cx: &App) -> PaginatorPosition {
@@ -120,8 +121,8 @@ impl SectionCard {
 
     fn render_card(&mut self, focused: bool, selected: bool, marquee: bool, header_drag: Option<DragSource>, preview: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = components::browser_theme(cx);
-        let container = !is_book_shelf(self.parent.id);
-        let empty_container = container && self.items.entries.is_empty();
+        let empty_container = self.items.entries.is_empty();
+        let container = empty_container || (!is_book_shelf(self.parent.id) && !self.items.entries.iter().any(|entry| entry.book().is_some()));
         let flow = self.flow.read(cx);
         let arrow = |id: &str, label: &str, icon: IconName, enabled: bool, forward: bool| {
             components::section_card_cover_arrow(format!("{}-{id}", self.id), label.to_owned(), icon, enabled, theme).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(move |card, _, _, cx| {
@@ -130,21 +131,25 @@ impl SectionCard {
             }))
         };
         let arrows = [arrow("previous-contents", text!(browse::previous_entries), IconName::ChevronLeft, flow.has_previous(), false), arrow("next-contents", text!(browse::next_entries), IconName::ChevronRight, flow.has_next(), true)];
-        // A shelf of Home is a row of the page, not a place to go.
         let parent = &self.parent;
         let author = is_author_heading(parent.id);
-        let opens = !matches!(parent.id, BrowseLocation::Home(_));
-        let count = opens.then_some(parent.book_count);
-        let pager = (!empty_container && !components::uses_mobile_navigation(window)).then_some(arrows);
+        let remote = matches!(parent.id, BrowseLocation::RemoteCatalog(_));
+        let count = (!remote && !empty_container).then_some(parent.book_count);
+        let pager = (!remote && !empty_container && !components::uses_mobile_navigation(window)).then_some(arrows);
         let location = parent.id;
         let events = self.events.clone();
-        let title = components::single_line(components::browse_location_label(parent.id, &parent.name).to_owned()).id("title").when(opens && !marquee, |title| {
-            title.on_click(move |event, window, cx| {
-                cx.stop_propagation();
-                let event = if event.modifiers().control && crate::split_panes_available(window) { BrowseEvent::SplitChild(location, BrowseSplitSide::Left) } else { BrowseEvent::OpenChild(location) };
-                events(event, window, cx);
-            })
-        });
+        let title = components::row(components::SPACE_SM)
+            .min_w_0()
+            .when(self.catalog, |title| title.child(components::navigation_icon(self.child_icon)))
+            .child(components::single_line(components::browse_location_label(parent.id, &parent.name).to_owned()).flex_1())
+            .id("title")
+            .when(!marquee, |title| {
+                title.cursor_pointer().hover(|style| style.underline()).on_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    let event = if event.modifiers().control && crate::split_panes_available(window) { BrowseEvent::SplitChild(location, BrowseSplitSide::Left) } else { BrowseEvent::OpenChild(location) };
+                    events(event, window, cx);
+                })
+            });
         let heading = div().id(format!("browse-card-title-{}", parent.id)).debug_selector(|| format!("browse-card-title-{}", parent.id));
         let band = components::section_card_band(self.band_index(), heading, title, container, author, components::BookCardInteraction { focused, selected, marquee }, count, pager, theme)
             .id(format!("{}-drag-header", self.id))

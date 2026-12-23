@@ -570,7 +570,7 @@ mod scanner {
             .unwrap(),
             3
         );
-        assert_eq!(db.finish_filesystem_scan(&mut snapshot, &discovery, true).unwrap(), ScanApplyResult::Applied);
+        assert_eq!(db.finish_filesystem_scan(&mut snapshot, &discovery, true, &Default::default()).unwrap(), ScanApplyResult::Applied);
         assert!(!local_state(&db, missing, ROOT_DIR_ID).1);
         assert!(local_state(&db, first_hash, ROOT_DIR_ID).1);
     }
@@ -1608,7 +1608,7 @@ fn enrichment_cover_checks_preserve_transfer_state_and_survive_reopening() {
     let book = import();
     let hash = book.book_id;
     db.register_book(book, false, None).unwrap();
-    db.complete_thumbnail_work(&hash, false).unwrap();
+    db.thumbnail_without_cover(&hash).unwrap();
     assert_eq!(db.enrichment_cover_candidates(None, None).unwrap(), vec![hash]);
     let candidate = db.enrichment_candidates(0, None, None).unwrap().0.pop().unwrap();
     let answer = metadata_contract::books::BookEnrichment { key: String::new(), status: metadata_contract::books::BookEnrichmentStatus::NoMatch, record: None, toc: None, cover: None, failure: None, detail: String::new() };
@@ -1616,7 +1616,7 @@ fn enrichment_cover_checks_preserve_transfer_state_and_survive_reopening() {
     assert_eq!(db.local_book_metadata(hash).map(|metadata| metadata.state.addition.record).unwrap().title, "Original");
     assert_eq!(db.enrichment_cover_candidates(None, None).unwrap(), vec![hash]);
     let (_, body) = db.enrichment_cover_input(&hash).unwrap().unwrap();
-    db.complete_enrichment_cover(&hash, body.as_deref(), false).unwrap();
+    db.complete_enrichment_without_cover(&hash, body.as_deref()).unwrap();
     assert!(db.enrichment_cover_candidates(None, None).unwrap().is_empty());
     assert_eq!(db.thumbnail_work_state(&hash).unwrap().as_deref(), Some("no_cover"));
     drop(db);
@@ -1648,7 +1648,7 @@ fn direct_cover_lookup_uses_file_title_and_enriched_attributes_without_a_server_
     )
     .unwrap()(&db)
     .unwrap();
-    db.complete_thumbnail_work(&hash, false).unwrap();
+    db.thumbnail_without_cover(&hash).unwrap();
     let (record, _) = db.enrichment_cover_input(&hash).unwrap().unwrap();
     let record = record.unwrap();
     assert_eq!(record.title, "Original");

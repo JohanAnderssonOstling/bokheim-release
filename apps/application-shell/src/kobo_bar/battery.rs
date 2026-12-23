@@ -100,14 +100,13 @@ fn indicator(status: Option<&BatteryStatus>, failed: bool, cx: &App) -> Div {
     div()
         .relative()
         .flex_none()
-        .w(rems(1.75))
-        .h(rems(1.25))
+        .size(rems(super::DEVICE_ICON_SIZE_REM))
         .child(
             div()
                 .absolute()
                 .left_0()
-                .top(rems(0.1875))
-                .w(rems(1.5))
+                .top(rems(0.3125))
+                .w(rems(1.3125))
                 .h(rems(0.875))
                 .border_1()
                 .border_color(theme.text)
@@ -116,21 +115,24 @@ fn indicator(status: Option<&BatteryStatus>, failed: bool, cx: &App) -> Div {
                 .items_center()
                 .justify_center()
                 .gap(rems(0.0625))
-                .text_size(rems(0.5625))
+                .text_size(rems(0.5))
                 .line_height(rems(0.75))
                 .font_weight(gpui::FontWeight::BOLD)
                 .when(low, |body| body.bg(theme.text).text_color(theme.page_bg))
-                .children(charging.then(|| Icon::empty().path("icons/lightning.svg").w(rems(0.375)).h(rems(0.625))))
+                .children(charging.then(|| Icon::empty().path("icons/lightning.svg").w(rems(0.25)).h(rems(0.5))))
                 .child(value),
         )
-        .child(div().absolute().right_0().top(rems(0.4375)).w(rems(0.125)).h(rems(0.375)).bg(theme.text))
+        .child(div().absolute().right_0().top(rems(0.5625)).w(rems(0.125)).h(rems(0.375)).bg(theme.text))
 }
 
 pub(super) fn popover(panel: &Entity<BatteryPanel>, cx: &App) -> Popover {
     let state = panel.read(cx);
     let label = state.status.as_ref().map(|status| format!("{}%", status.percent)).unwrap_or_else(|| "—".into());
-    let trigger =
-        content_button("kobo-battery-button").tooltip(format!(text!(device::battery_state), label = label)).border_0().size(rems(super::DEVICE_BAR_SIZE_REM)).px_0().child(indicator(state.status.as_ref(), state.error.is_some(), cx));
+    let trigger = content_button("kobo-battery-button").aria_label(format!(text!(device::battery_state), label = label)).border_0().size(rems(super::DEVICE_BAR_SIZE_REM)).p_0().items_center().justify_center().child(indicator(
+        state.status.as_ref(),
+        state.error.is_some(),
+        cx,
+    ));
     let refresh = panel.clone();
     Popover::new("kobo-battery-popup")
         .anchor(gpui::Anchor::TopRight)

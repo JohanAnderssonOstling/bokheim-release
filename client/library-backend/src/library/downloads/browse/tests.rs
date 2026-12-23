@@ -1,7 +1,7 @@
 use super::*;
 use crate::library::lifecycle::concurrency_tests::fixture;
 use crate::{DirId, DownloadState};
-use library_model::{BlobKind, BrowseLocation, LibraryId, ROOT_DIR_ID};
+use library_model::{BrowseLocation, LibraryId, ROOT_DIR_ID};
 use std::fs;
 
 const EPUB: &[u8] = include_bytes!("../../../../crates/book-inspection/tests/fixtures/back-matter-evidence.epub");
@@ -32,7 +32,7 @@ async fn download_browse_preserves_filters_across_nested_placements_and_keeps_ex
     let session = &service;
     let (shelf, keep, skip) = nested_books(&_handle).await;
     for hash in [keep, skip] {
-        session.database.run(move |database| database.record_remote_asset(BlobKind::Book, &hash)).await.unwrap();
+        session.database.run(move |database| database.record_remote_book(&hash)).await.unwrap();
         session.remove_local_book_copy(&session.storage, hash).await.unwrap();
     }
     let mut query = query(shelf);
@@ -53,7 +53,7 @@ async fn folder_eviction_counts_unique_books_and_keeps_device_only_bytes_and_rea
     let (service, handle) = fixture(root.path(), "http://127.0.0.1:1".parse().unwrap()).await;
     let session = &service;
     let (shelf, remote, local) = nested_books(&handle).await;
-    session.database.run(move |database| database.record_remote_asset(BlobKind::Book, &remote)).await.unwrap();
+    session.database.run(move |database| database.record_remote_book(&remote)).await.unwrap();
     let owned_position = book_model::BookLocation::Epub(book_model::EpubCfi::parse("epubcfi(/6/2)").unwrap());
     let owned_progress = Some(42.0);
     let owned_entry = None;

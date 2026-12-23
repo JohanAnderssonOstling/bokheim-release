@@ -11,7 +11,8 @@ structs = {
  'Record': [*details, (5,'description','text')],
  'Details': details,
  'Credit': [(1,'id','uuid'),(2,'name','str'),(3,'role','role')],
- 'Metadata': [(1,'identifiers','*Identity:4096'),(2,'publishers','*str:4096'),(3,'languages','*language:4096'),(4,'year','?i32'),(5,'subjects','*Subject:4096')],
+ 'Metadata': [(1,'identifiers','*Identity:4096'),(2,'publishers','*str:4096'),(3,'languages','*language:4096'),(4,'year','?i32'),(5,'subjects','*Subject:4096'),(6,'collections','*Collection:256'),(7,'first_publication_year','?i32')],
+ 'Collection': [(1,'name','str'),(2,'edition','?str'),(3,'position','?str'),(4,'sources','*str:64'),(5,'raw','*str:256')],
  'Identity': [(1,'value','str'),(2,'scheme','str'),(3,'scope','Scope'),(4,'custom_scheme','bool')],
  'Subject': [(1,'id','?str'),(2,'name','str'),(3,'sort_name','?str'),(4,'source','str'),(5,'authority','?str'),(6,'code','?str')],
 }
@@ -19,7 +20,7 @@ enums={'Scope':{'Book':0,'Edition':1,'Work':2}}
 prim={k:SCALARS[k] for k in ('i32','u32','bool')}
 prim['Scope']=('u32','uint32','Varint(2)')
 prim.update({'str':('String','string','Bytes(4096)'), 'text':('String','string','Bytes(8 * 1024 * 1024)'), 'uuid':('Vec<u8>','bytes','Bytes(16)'), 'role':('Vec<u8>','bytes','Bytes(3)'), 'language':('String','string','Bytes(4096)')})
-domains={'Record':'BookRecord','Details':'BookDetails','Credit':'Contributor','Metadata':'BookMetadata','Identity':'Identifier','Subject':'BookSubject'}
+domains={'Record':'BookRecord','Details':'BookDetails','Credit':'Contributor','Metadata':'BookMetadata','Identity':'Identifier','Subject':'BookSubject','Collection':'BookCollection'}
 def dec(t,e):
  if t=='uuid':return 'ContributorId::from_slice(&'+e+').map_err(invalid)?'
  if t=='role':return 'MarcRelatorCode('+e+'.try_into().map_err(|_| invalid("invalid MARC relator length"))?)'

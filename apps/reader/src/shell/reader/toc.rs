@@ -117,7 +117,7 @@ impl ReaderView {
             }
             Document::Comic(_) => {}
         }
-        #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+        #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
         self.update_tts_chapter_limit(cx);
         cx.notify();
     }

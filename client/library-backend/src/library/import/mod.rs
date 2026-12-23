@@ -1,10 +1,14 @@
 //! Catalog, reader-library, filesystem, and selected-file imports.
 
 use super::{LibraryHandle, LibraryResources};
-use crate::{BookId, DirId, LibraryError, executor};
+use crate::{executor, BookFormat, BookId, DirId, LibraryError};
 use client_platform_runtime::executor::BackendSend;
 use library_model::{BookSource, CardKey, ImportProgress, LibraryBusyReason};
-use std::{future::Future, sync::Arc};
+use std::{
+    future::Future,
+    io::{Cursor, Read},
+    sync::Arc,
+};
 
 pub(crate) mod operation;
 pub use operation::{ImportOperation, ImportReport, ImportState};
@@ -38,38 +42,39 @@ impl LibraryHandle {
             BookSource::ExternalCatalog { entry, downloadable: true } => (entry, true),
             BookSource::ExternalCatalog { downloadable: false, .. } => return Err(LibraryError::from("this book is read on its source website")),
         };
+        if external {
+            let remote = executor::with_io_context(library_catalog::remote::book(entry)).await?;
+            if let Some(book) = remote {
+                return self
+                    .run_import(move |library| async move {
+                        let format = book.format.ok_or("this entry has no supported download")?;
+                        let url = book.download_url.as_deref().ok_or("this entry is not offered for download")?;
+                        let reader = download_external_reader(&library, url, false, &progress).await?;
+                        let name = format!("{}.{}", book.title.replace(['/', '\\', ':'], " ").trim(), format.canonical_extension());
+                        let import = library.validate_import(&parent_id, &name).await?;
+                        let staged = crate::placement::stage_import(&library.storage, &library.database, parent_id, &import.file_name, reader).await?;
+                        // Feed metadata is display information. Inspect the downloaded file normally.
+                        Ok(library.finish_import(import, staged, None, None).await?.book_id)
+                    })
+                    .await;
+            }
+        }
         self.run_import(move |library| async move {
             let book = crate::executor::run_blocking(move || library_database::catalog::entry(entry))
                 .await??
                 .filter(|book| book.hash.is_none() == external)
-                .ok_or_else(|| LibraryError::from(operation_failure::OperationError::classified(operation_failure::Failure::NotFound, if external { "the audiobook is not in the catalog" } else { "the book is not in the catalog" })))?;
-            match book.hash {
-                Some(hash) => {
-                    let bytes = library_catalog::download_book_with_progress(hash, &progress).await?;
-                    library.import_catalog_download(parent_id, book, bytes).await
+                .ok_or_else(|| LibraryError::from(operation_failure::OperationError::classified(operation_failure::Failure::NotFound, "the book is not in the catalog")))?;
+            let reader: Box<dyn Read + Send> = match book.hash {
+                Some(_) => {
+                    let bytes = library_catalog::download_book_with_progress(&book, &progress).await?;
+                    Box::new(Cursor::new(bytes))
                 }
                 None => {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let reader = {
-                        let assets = &library.storage;
-                        let _root = assets.lock_root_shared().await;
-                        let root = assets.native_library_root();
-                        let staging_root = if client_platform_runtime::filesystem::is_document_path(root) { library.database.path().parent().ok_or_else(|| LibraryError::from("library database has no parent directory"))? } else { root };
-                        let file = library_catalog::download_audiobook_file_with_progress(entry, staging_root, &progress).await?;
-                        // Unlink while the root is pinned, then pass the open file to
-                        // import. A later root move cannot strand a temporary pathname.
-                        let reader = file.into_file();
-                        drop(_root);
-                        reader
-                    };
-                    #[cfg(target_arch = "wasm32")]
-                    let reader = {
-                        let name = format!("assets/{}/book/catalog-download", library.id);
-                        library_catalog::download_audiobook_reader_with_progress(entry, &name, &progress).await?
-                    };
-                    library.import_catalog_reader(parent_id, book, Box::new(reader)).await
+                    let url = book.download_url.as_deref().ok_or_else(|| LibraryError::from(operation_failure::OperationError::classified(operation_failure::Failure::NotFound, "the book is not offered for download")))?;
+                    download_external_reader(&library, url, book.file_format == BookFormat::Mp3Folder, &progress).await?
                 }
-            }
+            };
+            library.import_catalog_reader(parent_id, book, reader).await
         })
         .await
     }
@@ -82,5 +87,28 @@ impl LibraryHandle {
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn import_stored_book(&self, parent_id: DirId, file_name: String, location: std::path::PathBuf) -> Result<crate::BookId, LibraryError> {
         self.run_import(move |library| async move { Ok(library.import_stored_book(parent_id, file_name, location).await?.book_id) }).await
+    }
+}
+
+/// Direct books and audiobook archives share staging and storage access.
+async fn download_external_reader(library: &LibraryResources, url: &str, audiobook: bool, progress: &(impl Fn(ImportProgress) + Sync)) -> Result<Box<dyn Read + Send>, LibraryError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let assets = &library.storage;
+        let _root = assets.lock_root_shared().await;
+        let root = assets.native_library_root();
+        let staging_root = if client_platform_runtime::filesystem::is_document_path(root) { library.database.path().parent().ok_or("library database has no parent directory")? } else { root };
+        let file = if audiobook { library_catalog::download_audiobook_file_with_progress(url, staging_root, progress).await? } else { library_catalog::download_file_with_progress(url, staging_root, progress).await? };
+        // Unlink while the library root is pinned. The open file remains readable.
+        Ok(Box::new(file.into_file()))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        if audiobook {
+            let name = format!("assets/{}/book/catalog-download", library.id);
+            Ok(Box::new(library_catalog::download_audiobook_reader_with_progress(url, &name, progress).await?))
+        } else {
+            Ok(Box::new(Cursor::new(library_catalog::download_remote_book(url, progress).await?)))
+        }
     }
 }

@@ -38,9 +38,9 @@ pub fn theme_choice_label(theme: ApplicationTheme, appearance: ResolvedAppearanc
 /// changes so each settings surface keeps its own preference error handling.
 pub fn theme_picker(id: &'static str, selected: Option<(ApplicationTheme, ResolvedAppearance)>, on_select: impl Fn(ApplicationTheme, ResolvedAppearance, &mut Window, &mut App) + 'static) -> Div {
     let on_select = Rc::new(on_select);
-    crate::row(0.0).w(rems(THEME_PICKER_WIDTH_REM)).max_w_full().justify_between().children(THEME_CHOICES.into_iter().enumerate().map(|(index, (theme, appearance))| {
+    crate::row(0.0).w(rems(THEME_PICKER_WIDTH_REM)).max_w_full().flex_wrap().gap_y(rems(MAX_GAP_REM)).justify_between().children(THEME_CHOICES.into_iter().enumerate().map(|(index, (theme, appearance))| {
         let on_select = on_select.clone();
-        theme_picker_swatch(format!("{id}-{index}"), theme, appearance, selected == Some((theme, appearance))).on_click(move |_, window, cx| on_select(theme, appearance, window, cx))
+        theme_picker_swatch(format!("{id}-{index}"), theme, appearance, selected == Some((theme, appearance))).flex_none().on_click(move |_, window, cx| on_select(theme, appearance, window, cx))
     }))
 }
 

@@ -7,6 +7,7 @@ pub use client_platform_runtime::executor;
 
 pub use library_files::asset_store;
 pub mod book;
+pub use library::catalog;
 pub mod client;
 pub use book_model::{AgentId, Annotation, AnnotationAnchor, AnnotationStyle, AuthorId, BookFormat, EpubCfi, ReadProgress};
 pub use client::LibraryClient;

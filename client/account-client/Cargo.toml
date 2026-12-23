@@ -6,14 +6,12 @@ publish = false
 
 [dependencies]
 operation-failure = { path = "../../shared/operation-failure", features = ["http"] }
-content-address = { path = "../../shared/content-address" }
 http-response = { workspace = true }
 library-registry = { path = "../library-management/crates/registry" }
 serde_json = "1"
 tokio = { version = "1", features = ["sync"] }
 account-contract = { path = "../../shared/account-contract" }
 serde = { version = "1", features = ["derive"] }
-urlencoding = "2"
 url = { version = "2", features = ["serde"] }
 web-time = "1"
 

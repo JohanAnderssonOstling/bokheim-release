@@ -1,5 +1,4 @@
 //! Optional enrichment updates records that are already publishable.
-use crate::CommittedChange;
 use crate::query_methods::{blob_column, first_column, query_rows};
 use crate::sync::apply::registers::record_local;
 use crate::transactions::WriteTransaction;
@@ -137,15 +136,10 @@ impl Database {
         Ok(Some((record, body)))
     }
 
-    /// Record cached artwork and finish the lookup only for unchanged metadata.
-    pub fn complete_enrichment_cover(&self, hash: &BookId, body: Option<&[u8]>, has_cover: bool) -> Result<(), DatabaseError> {
-        self.write(|tx| {
-            tx.facts_complete_cover(hash, body, has_cover)?;
-            if has_cover {
-                tx.changed(CommittedChange::Cover(*hash));
-            }
-            Ok(())
-        })
+    /// Finish a lookup that found no cover, only for unchanged metadata.
+    pub fn complete_enrichment_without_cover(&self, hash: &BookId, body: Option<&[u8]>) -> Result<(), DatabaseError> {
+        self.connection.facts_complete_without_cover(hash, body)?;
+        Ok(())
     }
 }
 

@@ -2,7 +2,7 @@
 use super::books::BookQuery;
 use super::{BrowseOptions, invalid_integer_column, ordering, parse_uuid_column};
 use crate::query_methods::text_column;
-use crate::{Database, DatabaseError, SqlParam};
+use crate::{DatabaseError, SqlParam};
 use library_model::{BrowseHierarchy, BrowseHierarchyNode, BrowseLocation, BrowsePathSegment, BrowseRow, DirId, ROOT_DIR_ID};
 use rusqlite::{
     Row,
@@ -18,20 +18,20 @@ enum Source {
 }
 
 impl Source {
-    fn of(location: BrowseLocation) -> Result<Self, DatabaseError> {
+    /// The tree a location belongs to, and its node id as SQL binds it.
+    fn of(location: BrowseLocation) -> Result<(Self, Value), DatabaseError> {
         match location {
-            BrowseLocation::Folder(_) => Ok(Self::Folders),
-            BrowseLocation::Subject(_) => Ok(Self::Subjects),
-            BrowseLocation::Catalog(_) => Ok(Self::Catalog),
+            BrowseLocation::Folder(id) => Ok((Self::Folders, Value::Text(id.to_string()))),
+            BrowseLocation::Subject(id) => Ok((Self::Subjects, Value::Integer(id))),
+            BrowseLocation::Catalog(id) => Ok((Self::Catalog, Value::Integer(id))),
             _ => Err(DatabaseError::from("browse location has no tree")),
         }
     }
 
-    fn root(self) -> BrowseLocation {
+    fn root_id(self) -> Value {
         match self {
-            Self::Folders => BrowseLocation::Folder(ROOT_DIR_ID),
-            Self::Subjects => BrowseLocation::Subject(0),
-            Self::Catalog => BrowseLocation::Catalog(0),
+            Self::Folders => Value::Text(ROOT_DIR_ID.to_string()),
+            Self::Subjects | Self::Catalog => Value::Integer(0),
         }
     }
 
@@ -68,13 +68,8 @@ impl Source {
     }
 }
 
-fn id(location: BrowseLocation) -> Value {
-    match location {
-        BrowseLocation::Folder(id) => Value::Text(id.to_string()),
-        BrowseLocation::Subject(id) | BrowseLocation::Catalog(id) => Value::Integer(id),
-        _ => unreachable!("tree location was checked at admission"),
-    }
-}
+/// Subject branches with at most this many books fold into their parent.
+const FOLDED_BOOKS: usize = 2;
 
 struct Node {
     parent: Option<BrowseLocation>,
@@ -88,9 +83,61 @@ pub(super) struct Tree {
     pub(super) path: Vec<BrowsePathSegment>,
     nodes: HashMap<BrowseLocation, Node>,
     children: HashMap<BrowseLocation, Vec<BrowseLocation>>,
+    /// Subject nodes compacted into the root, whose books list loose there.
+    pub(super) absorbed: Vec<i64>,
 }
 
 impl Tree {
+    /// Bottom-up: small branches fold into their parent, and a node
+    /// takes over the children of its only child. Counts
+    /// are unchanged since every shown node already counted its whole subtree.
+    fn compact(&mut self) {
+        let mut order = vec![self.root];
+        let mut cursor = 0;
+        while cursor < order.len() {
+            let node = order[cursor];
+            order.extend(self.children.get(&node).into_iter().flatten().copied());
+            cursor += 1;
+        }
+        let mut absorbed = HashMap::<BrowseLocation, Vec<BrowseLocation>>::new();
+        let mut absorb = |into: BrowseLocation, child: BrowseLocation| {
+            let mut moved = absorbed.remove(&child).unwrap_or_default();
+            moved.push(child);
+            absorbed.entry(into).or_default().append(&mut moved);
+        };
+        for &node in order.iter().rev() {
+            let mut kept = Vec::new();
+            for child in self.children.remove(&node).unwrap_or_default() {
+                if self.nodes[&child].row.book_count <= FOLDED_BOOKS {
+                    absorb(node, child);
+                } else {
+                    kept.push(child);
+                }
+            }
+            if let [child] = kept[..] {
+                kept = self.children.remove(&child).unwrap_or_default();
+                for grandchild in &kept {
+                    if let Some(entry) = self.nodes.get_mut(grandchild) {
+                        entry.parent = Some(node);
+                    }
+                }
+                absorb(node, child);
+            }
+            if !kept.is_empty() {
+                self.children.insert(node, kept);
+            }
+        }
+        self.absorbed = absorbed
+            .remove(&self.root)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|node| match node {
+                BrowseLocation::Subject(id) | BrowseLocation::Catalog(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+    }
+
     pub(super) fn children(&self, parent: BrowseLocation, options: &BrowseOptions) -> Vec<BrowseRow> {
         let mut scope = self.children.get(&parent).cloned().unwrap_or_default();
         if !options.search.is_empty() {
@@ -133,7 +180,8 @@ impl Tree {
         rows
     }
 
-    pub(super) fn hierarchy(&self, options: &BrowseOptions) -> Result<BrowseHierarchy, DatabaseError> {
+    /// A breadth-first walk, so each parent's children are packed together.
+    pub(super) fn hierarchy(&self, options: &BrowseOptions) -> BrowseHierarchy {
         let mut root = self.nodes[&self.root].row.clone();
         root.size_bytes = None;
         let mut nodes = vec![BrowseHierarchyNode { row: root, parent: None, first_child: 1 }];
@@ -145,18 +193,17 @@ impl Tree {
             }
             cursor += 1;
         }
-        BrowseHierarchy::new(nodes).map_err(DatabaseError::from)
+        BrowseHierarchy { nodes }
     }
 }
 
 impl BookQuery<'_> {
     fn read_tree(&self, root: BrowseLocation, recursive: bool, sql: &str, parameters: &[(&str, &SqlParam<'_>)], read: impl FnMut(&Row<'_>) -> rusqlite::Result<()>) -> Result<(), DatabaseError> {
-        let source = Source::of(root)?;
+        let (source, root) = Source::of(root)?;
         if source == Source::Catalog {
             crate::attach_taxonomy(self.connection)?;
         }
-        let root = id(root);
-        let global_root = id(source.root());
+        let global_root = source.root_id();
         let folders = source == Source::Folders;
         let show_empty = folders && self.options.file_types == 0 && self.options.languages.is_empty() && !self.options.hide_finished && !self.options.downloaded_only;
         let mut arguments: Vec<(&str, &SqlParam<'_>)> = vec![(":root", &root), (":global_root", &global_root), (":folders", &folders), (":show_empty", &show_empty)];
@@ -165,7 +212,7 @@ impl BookQuery<'_> {
     }
 
     pub(super) fn tree(&self, root: BrowseLocation) -> Result<Tree, DatabaseError> {
-        let source = Source::of(root)?;
+        let (source, _) = Source::of(root)?;
         let mut nodes = HashMap::new();
         self.read_tree(
             root,
@@ -194,7 +241,15 @@ impl BookQuery<'_> {
                     location,
                     Node {
                         parent,
-                        row: BrowseRow { id: location, name: row.get(2)?, path: None, book_count: total, downloaded_book_count: count(row, 4)?, size_bytes: (source == Source::Folders && count(row, 6)? == total).then_some(size) },
+                        row: BrowseRow {
+                            page_turn: None,
+                            id: location,
+                            name: row.get(2)?,
+                            path: None,
+                            book_count: total,
+                            downloaded_book_count: count(row, 4)?,
+                            size_bytes: (source == Source::Folders && count(row, 6)? == total).then_some(size),
+                        },
                         preferred: row.get(7)?,
                     },
                 );
@@ -203,7 +258,7 @@ impl BookQuery<'_> {
         )?;
         nodes.entry(root).or_insert_with(|| Node {
             parent: None,
-            row: BrowseRow { id: root, name: if source == Source::Folders { "Folders" } else { "Subject" }.into(), path: None, book_count: 0, downloaded_book_count: 0, size_bytes: None },
+            row: BrowseRow { page_turn: None, id: root, name: if source == Source::Folders { "Folders" } else { "Subject" }.into(), path: None, book_count: 0, downloaded_book_count: 0, size_bytes: None },
             preferred: false,
         });
         let mut children = HashMap::<_, Vec<_>>::new();
@@ -214,18 +269,25 @@ impl BookQuery<'_> {
                 children.entry(parent).or_default().push(location);
             }
         }
-        let path = self.tree_paths(root, &[id(root)])?.pop().unwrap_or_default();
-        Ok(Tree { root, source, path, nodes, children })
+        let path = self.tree_paths(root, "SELECT :root", &[])?.pop().unwrap_or_default();
+        let mut tree = Tree { root, source, path, nodes, children, absorbed: Vec::new() };
+        if source != Source::Folders {
+            tree.compact();
+        }
+        Ok(tree)
     }
 
-    pub(super) fn tree_books(&self, root: BrowseLocation, recursive: bool) -> Result<Vec<(i64, Option<DirId>)>, DatabaseError> {
+    /// Books in the scope, plus those of subject nodes `absorbed` into it.
+    pub(super) fn tree_books(&self, root: BrowseLocation, recursive: bool, absorbed: &[i64]) -> Result<Vec<(i64, Option<DirId>)>, DatabaseError> {
         let sql = format!(
-            "SELECT DISTINCT e.row_id,m.directory_id FROM scope s CROSS JOIN memberships m ON m.node_id=s.id
+            "SELECT DISTINCT e.row_id,m.directory_id FROM (SELECT id FROM scope UNION SELECT value FROM json_each(:absorbed)) s
+            CROSS JOIN memberships m ON m.node_id=s.id
             CROSS JOIN eligible e ON e.row_id=m.book_id WHERE :search='' OR text_match=1 ORDER BY {},m.directory_id",
             self.order()
         );
+        let absorbed = serde_json::to_string(absorbed)?;
         let mut books = Vec::new();
-        self.read_tree(root, recursive, &sql, &[], |row| {
+        self.read_tree(root, recursive, &sql, &[(":absorbed", &absorbed)], |row| {
             let directory = row.get::<_, Option<String>>(1)?.map(|value| parse_uuid_column(&value, 1)).transpose()?;
             books.push((row.get(0)?, directory));
             Ok(())
@@ -233,27 +295,21 @@ impl BookQuery<'_> {
         Ok(books)
     }
 
-    fn tree_paths(&self, root: BrowseLocation, leaves: &[Value]) -> Result<Vec<Vec<BrowsePathSegment>>, DatabaseError> {
-        let source = Source::of(root)?;
-        let leaves = leaves
-            .iter()
-            .map(|value| match value {
-                Value::Text(value) => serde_json::Value::String(value.clone()),
-                Value::Integer(value) => (*value).into(),
-                _ => unreachable!("tree id is a string or integer"),
-            })
-            .collect::<Vec<_>>();
-        let leaves = serde_json::to_string(&leaves)?;
+    /// One root-first path per distinct node `leaves` selects.
+    fn tree_paths(&self, root: BrowseLocation, leaves: &str, parameters: &[(&str, &SqlParam<'_>)]) -> Result<Vec<Vec<BrowsePathSegment>>, DatabaseError> {
+        let (source, _) = Source::of(root)?;
         let mut paths = BTreeMap::<BrowseLocation, Vec<BrowsePathSegment>>::new();
         self.read_tree(
             root,
             false,
-            ", ancestry(leaf,id,depth) AS (
-                SELECT value,value,0 FROM json_each(:leaves)
+            &format!(
+                ", leaves(id) AS ({leaves}), ancestry(leaf,id,depth) AS (
+                SELECT id,id,0 FROM leaves
                 UNION ALL SELECT a.leaf,n.parent_id,a.depth+1 FROM ancestry a JOIN nodes n ON n.id=a.id WHERE a.id!=:global_root AND n.parent_id IS NOT NULL
             ) SELECT a.leaf,n.id,n.name FROM ancestry a JOIN nodes n ON n.id=a.id
-            WHERE n.id!=:global_root ORDER BY a.leaf,a.depth DESC",
-            &[(":leaves", &leaves)],
+            WHERE n.id!=:global_root ORDER BY a.leaf,a.depth DESC"
+            ),
+            parameters,
             |row| {
                 paths.entry(source.location(row, 0)?).or_default().push(BrowsePathSegment { id: source.location(row, 1)?, name: row.get(2)? });
                 Ok(())
@@ -263,18 +319,7 @@ impl BookQuery<'_> {
     }
 
     pub(super) fn book_tree_paths(&self, root: BrowseLocation, book: i64) -> Result<Vec<Vec<BrowsePathSegment>>, DatabaseError> {
-        let mut leaves = Vec::new();
-        self.read_tree(root, false, "SELECT DISTINCT node_id FROM memberships WHERE book_id=:book", &[(":book", &book)], |row| {
-            leaves.push(row.get(0)?);
-            Ok(())
-        })?;
-        self.tree_paths(root, &leaves)
-    }
-}
-
-impl Database {
-    pub fn browse_directory_path(&self, directory: &DirId) -> Result<Vec<BrowsePathSegment>, DatabaseError> {
-        Ok(self.book_query(None, &BrowseOptions::default())?.tree_paths(BrowseLocation::Folder(*directory), &[id(BrowseLocation::Folder(*directory))])?.pop().unwrap_or_default())
+        self.tree_paths(root, "SELECT DISTINCT node_id FROM memberships WHERE book_id=:book", &[(":book", &book)])
     }
 }
 

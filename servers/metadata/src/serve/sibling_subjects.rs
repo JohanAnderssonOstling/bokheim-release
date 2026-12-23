@@ -3,7 +3,6 @@ use super::subject_identity::{self, Candidate};
 use metadata_contract::{classification_consensus_notation, ClassificationEvidence, ClassificationMethod, ClassificationScheme, EditionIdentityQuery, EvidenceScope, SiblingSubjectConsensus, SiblingSubjectSupport};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
 use subject_projection::{most_specific_concept_ids, unified_concept_paths, unified_subject_concept_ids, unified_taxonomy_navigation, unified_taxonomy_revision_id, UnifiedTaxonomyNavigation, LCC_SYSTEM_ID};
 
 const MIN_PERCENT: usize = 20;
@@ -35,9 +34,7 @@ fn taxonomy_graph() -> Arc<UnifiedTaxonomyNavigation> {
 
 /// Complete lazy taxonomy setup before the service starts accepting work lookups.
 pub(super) fn prepare_taxonomy() {
-    let started = Instant::now();
-    let graph = taxonomy_graph();
-    tracing::info!(elapsed_ms = started.elapsed().as_millis(), concepts = graph.parents.len(), "prepared subject consensus taxonomy");
+    taxonomy_graph();
 }
 
 pub(super) fn consensus(query: &EditionIdentityQuery, candidates: &[Candidate]) -> SiblingSubjectConsensus {
@@ -57,7 +54,6 @@ pub(super) fn consensus(query: &EditionIdentityQuery, candidates: &[Candidate]) 
         .collect::<Vec<_>>();
     // Unclassified editions can expose an author conflict, but cannot vote.
     if subject_identity::conflicting_authors(query, &compatible.iter().map(|(candidate, _)| *candidate).collect::<Vec<_>>()) {
-        tracing::debug!("Sibling consensus abstained because author credits conflict");
         return result;
     }
     let eligible = compatible

@@ -92,7 +92,6 @@ async fn run_server() -> Result<(), Box<dyn Error>> {
     let database_pool = server_postgres::DatabasePoolConfig::from_env().map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let pool = server_postgres::connect_configured(&database_url, database_pool).await?;
     if server_postgres::needs_upgrade(&pool).await? {
-        tracing::info!("upgrading database schema before accepting requests");
         run_upgrade().await?;
     }
     server_postgres::verify_schema(&pool).await?;
@@ -107,7 +106,6 @@ async fn run_server() -> Result<(), Box<dyn Error>> {
         (Some(email), Some(password)) => {
             let user = auth.ensure_configured_user(&email, &password).await.map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
             server_postgres::configure_user_storage_quota(&pool, &user.user_id, TEST_USER_QUOTA_BYTES).await?;
-            tracing::info!(user_id = %user.user_id, quota_bytes = TEST_USER_QUOTA_BYTES, "configured test account");
         }
         (None, None) => {}
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "BOKHEIM_TEST_USER_EMAIL and BOKHEIM_TEST_USER_PASSWORD/test_user_password credential must be configured together").into()),

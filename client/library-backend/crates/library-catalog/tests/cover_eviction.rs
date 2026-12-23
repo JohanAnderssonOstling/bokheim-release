@@ -25,16 +25,16 @@ async fn eviction_rejects_an_old_response_and_allows_fresh_covers_after_reading(
             }
         });
 
-        let (old, ()) = tokio::join!(library_catalog::external_cover(key), async {
+        let (old, ()) = tokio::join!(library_catalog::cover(key), async {
             received.await.unwrap();
             library_catalog::evict_cover_caches();
             resume.send(()).unwrap();
         });
         assert_eq!(old.as_deref(), Some(b"old".as_slice()));
-        assert_eq!(library_catalog::external_cover(key).await.as_deref(), Some(b"fresh".as_slice()));
-        assert_eq!(library_catalog::external_cover(key).await.as_deref(), Some(b"fresh".as_slice()), "a new request can cache normally");
+        assert_eq!(library_catalog::cover(key).await.as_deref(), Some(b"fresh".as_slice()));
+        assert_eq!(library_catalog::cover(key).await.as_deref(), Some(b"fresh".as_slice()), "a new request can cache normally");
         library_catalog::evict_cover_caches();
-        assert_eq!(library_catalog::external_cover(key).await.as_deref(), Some(b"after reading".as_slice()));
+        assert_eq!(library_catalog::cover(key).await.as_deref(), Some(b"after reading".as_slice()));
         server.join().unwrap();
     }
 }

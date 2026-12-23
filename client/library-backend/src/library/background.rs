@@ -1,21 +1,23 @@
 //! Library batches own book preparation, network passes, and scan loops.
-use super::requests::SyncBatch;
 use super::LibraryResources;
-use crate::placement::FileScope;
+use super::requests::SyncBatch;
 use crate::LibraryError;
+use crate::placement::FileScope;
 use client_platform_runtime::executor::{available_parallelism, run_blocking};
 use client_platform_runtime::task_scope::until_cancelled;
 use content_address::BookId;
-use futures_util::future::join_all;
 use futures_util::FutureExt;
+use futures_util::future::join_all;
+use library_model::LibraryUpdate;
 use operation_failure::{Classified, Failure};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 impl LibraryResources {
     async fn prepare_books(&self, books: Vec<BookId>, refresh: bool) -> Result<(), LibraryError> {
+        self.report(self.refresh_file_collections().await);
         let (thumbnails, indexes) = self
             .database
             .query(move |database| {
@@ -29,6 +31,34 @@ impl LibraryResources {
             self.report(super::browse::text_search::index_book(&self.database, &self.storage, &*self.cpu, book).await);
         }
         Ok(())
+    }
+
+    async fn refresh_file_collections(&self) -> Result<(), LibraryError> {
+        use book_model::BookFormat;
+        use cpu_contract::{Inspect, as_cpu_reader, submit_book};
+        let mut after = None;
+        loop {
+            let pending = self.database.query(move |database| database.pending_collection_books(after)).await?;
+            if pending.is_empty() {
+                return Ok(());
+            }
+            for (book, format) in pending {
+                after = Some(book);
+                if !matches!(format, BookFormat::Epub | BookFormat::Mobi | BookFormat::Fb2 | BookFormat::Cbz) {
+                    self.database.run(move |database| database.apply_file_collections(book, Vec::new())).await?;
+                    continue;
+                }
+                let paths = self.database.query(move |database| database.book_paths(&book)).await?;
+                let Some(reader) = self.storage.open_book_reader(paths).await? else { continue };
+                match submit_book(&*self.cpu, Inspect { source_name: String::new(), format, book_id: Some(book), declared_pdf: None, cached_pdf: None }, as_cpu_reader(reader)).await {
+                    Ok(inspected) => {
+                        let collections = inspected.metadata.metadata.book.collections;
+                        self.database.run(move |database| database.apply_file_collections(book, collections)).await?;
+                    }
+                    Err(error) => log::warn!("collection inspection will retry for {book}: {error}"),
+                }
+            }
+        }
     }
 
     pub(crate) fn request_book_preparation(&self, books: impl IntoIterator<Item = BookId>) {
@@ -178,9 +208,9 @@ impl LibraryResources {
         // Local changes and public metadata also complete while signed out.
         let scope = (!batch.refresh).then(|| books.into_iter().collect::<Vec<_>>());
         if scope.as_ref().is_none_or(|books| !books.is_empty()) {
-            self.report(self.enrich(scope.clone()).await);
+            self.report(self.enrich(scope).await);
         }
-        self.requests.request_transfers(scope);
+        self.requests.transfers.notify_one();
         // Publish enrichment before finishing this batch.
         self.remote_operation(async { self.drain_outbox().await.map_err(LibraryError::from) }).await
     }
@@ -189,24 +219,23 @@ impl LibraryResources {
     /// running meanwhile, and each upload confirmation requests a publish.
     async fn transfer_requests(&self) {
         loop {
+            // A request during a pass leaves a permit, so it runs once more.
             self.requests.transfers.notified().await;
-            while let Some(scope) = self.requests.take_transfers() {
-                #[cfg(not(target_arch = "wasm32"))]
-                let _files = self.file_access.read().await;
-                let transfers = self.remote_operation(async {
-                    // Failure in either direction must not cancel the other transfer pass.
-                    let (upload, download) = futures_util::join!(self.run_upload_pass(), self.run_download_pass(scope.as_deref()));
-                    let blocked = upload.as_ref().err().and_then(|error| error.failure()) == Some(Failure::CloudStorageFull);
-                    if self.upload_quota_blocked.swap(blocked, Ordering::AcqRel) != blocked {
-                        self.events.publish(library_model::LibraryUpdate::SyncStatusChanged);
-                    }
-                    self.report(upload);
-                    self.report(download);
-                    Ok(())
-                });
-                let result = AssertUnwindSafe(transfers).catch_unwind().await.unwrap_or_else(|_| Err(LibraryError::from("book transfer panicked")));
-                self.report(result);
-            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _files = self.file_access.read().await;
+            let transfers = self.remote_operation(async {
+                // Failure in either direction must not cancel the other transfer pass.
+                let (upload, download) = futures_util::join!(self.run_upload_pass(), self.run_download_pass());
+                let blocked = upload.as_ref().err().and_then(|error| error.failure()) == Some(Failure::CloudStorageFull);
+                if self.upload_quota_blocked.swap(blocked, Ordering::AcqRel) != blocked {
+                    self.events.publish(library_model::LibraryUpdate::SyncStatusChanged);
+                }
+                self.report(upload);
+                self.report(download);
+                Ok(())
+            });
+            let result = AssertUnwindSafe(transfers).catch_unwind().await.unwrap_or_else(|_| Err(LibraryError::from("book transfer panicked")));
+            self.report(result);
         }
     }
 
@@ -224,9 +253,7 @@ impl LibraryResources {
 
     pub(crate) fn report<T>(&self, result: Result<T, LibraryError>) -> bool {
         if let Err(error) = result {
-            if matches!(error.failure(), Some(Failure::SignInRequired | Failure::AccountChanged)) {
-                log::debug!("library {} is waiting for its account: {error}", self.id);
-            } else {
+            if !matches!(error.failure(), Some(Failure::SignInRequired | Failure::AccountChanged)) {
                 log::warn!("library {} will resume with the next batch: {error}", self.id);
             }
             true
@@ -273,6 +300,14 @@ impl LibraryResources {
                         match self.scan_folder().await {
                             Ok(()) => missing_watcher.then_some(Duration::from_secs(30)),
                             Err(error) => {
+                                let failure = error.failure();
+                                let full_storage_path = if failure == Some(Failure::StorageFull) {
+                                    let root = self.storage.native_library_root().to_owned();
+                                    self.database.query(move |database| Ok(database.full_scan_storage_path(&root))).await.ok().flatten().map(|path| path.to_string_lossy().into_owned())
+                                } else {
+                                    None
+                                };
+                                self.events.publish(LibraryUpdate::ScanFailed { failure, full_storage_path });
                                 self.report::<()>(Err(error));
                                 None
                             }
@@ -291,6 +326,7 @@ impl LibraryResources {
             .await;
             if result.is_err() {
                 log::error!("library {} scan panicked", self.id);
+                self.events.publish(LibraryUpdate::ScanFailed { failure: None, full_storage_path: None });
             }
         }
     }

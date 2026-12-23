@@ -1,28 +1,28 @@
 use super::pipeline::read_open_library_resumable;
-use crate::{
-    building_path, dump_date, error, fs, open_library_id, params, valid_open_library_description, AuthorRecord, BTreeSet, Connection, EditionRecord, KeyReference, MetadataError, OptionalExtension, Path, SystemTime, WorkRecord,
-    BUILDER_SCHEMA_VERSION, IMPORT_CACHE_KIB, LCC_SCHEME, MAX_NOTATION_BYTES, SCHEMA_VERSION, UNIX_EPOCH,
-};
-use metadata_contract::{classification_consensus_notation, ClassificationScheme};
+use crate::build::{AuthorRecord, BUILDER_SCHEMA_VERSION, EditionRecord, IMPORT_CACHE_KIB, KeyReference, MAX_NOTATION_BYTES, WorkRecord, building_path, dump_date, valid_open_library_description};
+use crate::{BTreeSet, Connection, LCC_SCHEME, MetadataError, OptionalExtension, Path, SCHEMA_VERSION, SystemTime, UNIX_EPOCH, error, fs, open_library_id, params};
+use metadata_contract::{ClassificationScheme, classification_consensus_notation};
 
 pub fn import_snapshot(editions_path: &Path, works_path: &Path, authors_path: &Path, output_path: &Path, record_limit: Option<usize>) -> Result<(), MetadataError> {
     import_snapshot_inner(editions_path, works_path, authors_path, output_path, record_limit)
 }
 
 pub(crate) fn import_snapshot_inner(editions_path: &Path, works_path: &Path, authors_path: &Path, output_path: &Path, record_limit: Option<usize>) -> Result<(), MetadataError> {
-    import_snapshot_mode(editions_path, works_path, authors_path, output_path, record_limit, false)
+    import_snapshot_with_series(editions_path, works_path, authors_path, output_path, record_limit, None)
+}
+
+pub fn import_snapshot_with_series(editions: &Path, works: &Path, authors: &Path, output: &Path, limit: Option<usize>, series: Option<&Path>) -> Result<(), MetadataError> {
+    import_snapshot_mode(editions, works, authors, output, limit, false, series)
 }
 
 /// Recover classified pre-ISBN editions in a separate immutable source file.
-pub fn import_subject_editions(editions_path: &Path, works_path: &Path, authors_path: &Path, output_path: &Path, record_limit: Option<usize>) -> Result<(), MetadataError> {
-    import_snapshot_mode(editions_path, works_path, authors_path, output_path, record_limit, true)
+pub fn import_subject_editions(editions_path: &Path, works_path: &Path, authors_path: &Path, output_path: &Path, record_limit: Option<usize>, series: Option<&Path>) -> Result<(), MetadataError> {
+    import_snapshot_mode(editions_path, works_path, authors_path, output_path, record_limit, true, series)
 }
 
-fn import_snapshot_mode(editions_path: &Path, works_path: &Path, authors_path: &Path, output_path: &Path, record_limit: Option<usize>, subjects_only: bool) -> Result<(), MetadataError> {
-    if output_path.exists() {
-        return Err(MetadataError::from(format!("output already exists: {}", output_path.display())));
-    }
-    let building_path = building_path(output_path);
+fn import_snapshot_mode(editions_path: &Path, works_path: &Path, authors_path: &Path, output_path: &Path, record_limit: Option<usize>, subjects_only: bool, series: Option<&Path>) -> Result<(), MetadataError> {
+    let publication = crate::build::output::OutputFile::resumable(output_path, building_path(output_path))?;
+    let building_path = publication.path();
     let resuming = building_path.exists();
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent).map_err(error)?;
@@ -43,26 +43,10 @@ fn import_snapshot_mode(editions_path: &Path, works_path: &Path, authors_path: &
         transaction.execute("INSERT INTO metadata_metric(name,value) VALUES('subject_editions_only',?1)", [i64::from(subjects_only)]).map_err(error)?;
         transaction.commit().map_err(error)?;
     }
-    let result = (|| {
+    let result: Result<(), MetadataError> = (|| {
         let edition_count = if subjects_only { import_editions_mode(&mut connection, editions_path, record_limit, true)? } else { import_editions(&mut connection, editions_path, record_limit)? };
-        if !subjects_only {
-            import_edition_identities(&mut connection, editions_path, record_limit)?;
-        }
         connection.execute("CREATE INDEX IF NOT EXISTS edition_by_work ON edition(work_id)", ()).map_err(error)?;
-        connection
-            .execute(
-                "DELETE FROM edition_work_classification
-                 WHERE NOT EXISTS (
-                     SELECT 1 FROM edition
-                     WHERE edition.work_id=edition_work_classification.work_id
-                 )",
-                (),
-            )
-            .map_err(error)?;
         let work_count = import_works(&mut connection, works_path, record_limit)?;
-        if !subjects_only {
-            import_work_titles(&mut connection, works_path, record_limit)?;
-        }
         connection.execute_batch("CREATE INDEX IF NOT EXISTS edition_author_by_author ON edition_author(author_id); CREATE INDEX IF NOT EXISTS work_author_by_author ON work_author(author_id);").map_err(error)?;
         let author_count = import_authors(&mut connection, authors_path, record_limit)?;
         // `edition_by_work` is also required by the work-title branch of the
@@ -82,19 +66,16 @@ fn import_snapshot_mode(editions_path: &Path, works_path: &Path, authors_path: &
                 )
                 .map_err(error)?;
             connection.execute_batch("VACUUM; ANALYZE; PRAGMA optimize;").map_err(error)?;
-            let integrity: String = connection.query_row("PRAGMA integrity_check", (), |row| row.get(0)).map_err(error)?;
-            if integrity != "ok" {
-                return Err(MetadataError::from(format!("metadata database integrity check failed: {integrity}")));
-            }
+            publication.verify_integrity(&connection, true)?;
             connection.execute("INSERT INTO import_checkpoint(phase,records_read,completed) VALUES('snapshot_finalize',0,1) ON CONFLICT(phase) DO UPDATE SET completed=1", ()).map_err(error)?;
         }
         connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;").map_err(error)?;
         Ok(())
     })();
-    drop(connection);
     result?;
-    fs::rename(&building_path, output_path).map_err(error)?;
-    let size = fs::metadata(output_path).map_err(error)?.len();
+    let size = publication.publish_verified(connection)?;
+    super::edition_supplement::import_edition_descriptions(editions_path, output_path, record_limit)?;
+    super::collections::import_collections(editions_path, works_path, series, output_path, record_limit, None)?;
     println!("created metadata snapshot {} ({size} bytes)", output_path.display());
     Ok(())
 }
@@ -169,37 +150,19 @@ pub(crate) fn import_editions(connection: &mut Connection, path: &Path, limit: O
 fn import_editions_mode(connection: &mut Connection, path: &Path, limit: Option<usize>, subjects_only: bool) -> Result<usize, MetadataError> {
     let count = read_open_library_resumable::<EditionRecord>(connection, path, limit, "editions", |transaction, records| {
         let mut edition_insert = transaction.prepare_cached("INSERT INTO edition_stage(edition_id,work_id) VALUES(?1,?2)").map_err(error)?;
-        let mut description_insert = transaction.prepare_cached("INSERT OR REPLACE INTO edition_description(edition_id,description) VALUES(?1,?2)").map_err(error)?;
-        let mut description_work_insert = transaction.prepare_cached("INSERT OR IGNORE INTO edition_description_work VALUES(?1,?2)").map_err(error)?;
-        let mut description_isbn_insert = transaction.prepare_cached("INSERT OR IGNORE INTO edition_description_isbn VALUES(?1,?2)").map_err(error)?;
         let mut isbn_insert = transaction.prepare_cached("INSERT INTO edition_isbn_stage(isbn13,edition_id) VALUES(?1,?2)").map_err(error)?;
         let mut bibliography_insert = transaction.prepare_cached("INSERT INTO edition_bibliography_stage(edition_id,title,normalized_title,book_year) VALUES(?1,?2,?3,?4)").map_err(error)?;
         let mut publisher_insert = transaction.prepare_cached("INSERT INTO edition_publisher_stage(edition_id,position,name,normalized_name) VALUES(?1,?2,?3,?4)").map_err(error)?;
         let mut classification_insert = transaction.prepare_cached("INSERT INTO edition_classification_stage(edition_id,scheme,notation) VALUES(?1,?2,?3)").map_err(error)?;
-        let mut work_classification_insert = transaction.prepare_cached("INSERT INTO edition_work_classification_stage(work_id,scheme,notation) VALUES(?1,?2,?3)").map_err(error)?;
         let mut author_insert = transaction.prepare_cached("INSERT INTO edition_author_stage(edition_id,position,author_id) VALUES(?1,?2,?3)").map_err(error)?;
         for record in records {
             let Some(edition_id) = open_library_id(&record.key, 'M') else { continue };
             let mut isbns = BTreeSet::new();
             isbns.extend(record.isbn_10.iter().chain(&record.isbn_13).filter_map(|isbn| crate::Isbn13::parse(isbn)));
-            // Description coverage is independent of ISBN/LCC admission.
-            if let Some(description) = record.description.as_deref().and_then(valid_open_library_description) {
-                description_insert.execute(params![edition_id, description]).map_err(error)?;
-                let works = record.works.iter().filter_map(|work| open_library_id(&work.key, 'W')).filter(|id| *id > 0).collect::<BTreeSet<_>>();
-                if works.len() == 1 {
-                    description_work_insert.execute(params![works.first().expect("one work"), edition_id]).map_err(error)?;
-                }
-                for isbn in &isbns {
-                    description_isbn_insert.execute(params![isbn, edition_id]).map_err(error)?;
-                }
-            }
             if subjects_only && !isbns.is_empty() {
                 continue;
             }
             let work_id = record.works.first().and_then(|work| open_library_id(&work.key, 'W'));
-            if let Some(work_id) = work_id {
-                insert_classifications(&mut work_classification_insert, work_id, LCC_SCHEME, &record.lc_classifications)?;
-            }
             if isbns.is_empty() && !record.lc_classifications.iter().any(|notation| classification_consensus_notation(ClassificationScheme::LibraryOfCongress, notation).is_some()) {
                 continue;
             }
@@ -236,48 +199,13 @@ fn import_editions_mode(connection: &mut Connection, path: &Path, limit: Option<
     Ok(count)
 }
 
-fn import_edition_identities(connection: &mut Connection, path: &Path, limit: Option<usize>) -> Result<(), MetadataError> {
-    if completed_phase(connection, "edition_identities_materialize")?.is_some() {
-        return Ok(());
-    }
-    read_open_library_resumable::<EditionRecord>(connection, path, limit, "edition_identities", |transaction, records| {
-        let mut bibliography_insert = transaction.prepare_cached("INSERT INTO edition_bibliography_stage(edition_id,title,normalized_title,book_year) VALUES(?1,?2,?3,?4)").map_err(error)?;
-        let mut publisher_insert = transaction.prepare_cached("INSERT INTO edition_publisher_stage(edition_id,position,name,normalized_name) VALUES(?1,?2,?3,?4)").map_err(error)?;
-        let mut retained = transaction.prepare_cached("SELECT EXISTS(SELECT 1 FROM edition WHERE edition_id=?1)").map_err(error)?;
-        for record in records {
-            let Some(edition_id) = open_library_id(&record.key, 'M') else { continue };
-            if !retained.query_row([edition_id], |row| row.get::<_, bool>(0)).map_err(error)? {
-                continue;
-            }
-            let Some(title) = record.title.as_deref().map(compact_text).filter(|title| !title.is_empty() && title.len() <= 4_096) else { continue };
-            let normalized_title = metadata_contract::matching::bibliographic_title_match_key(&title);
-            if normalized_title.is_empty() {
-                continue;
-            }
-            bibliography_insert.execute(params![edition_id, title, normalized_title, record.publish_date.as_deref().and_then(book_year)]).map_err(error)?;
-            if let Some(subtitle) = record.subtitle.as_deref().map(compact_text).filter(|s| !s.is_empty() && s.len() <= 4096) {
-                transaction.execute("INSERT OR REPLACE INTO edition_subtitle VALUES(?1,?2,?3)", params![edition_id, subtitle, metadata_contract::matching::bibliographic_title_match_key(&format!("{title}: {subtitle}"))]).map_err(error)?;
-            }
-            for (position, publisher) in record.publishers.into_iter().enumerate() {
-                let publisher = compact_text(&publisher);
-                let normalized = bibliographic_match_key(&publisher);
-                if !publisher.is_empty() && publisher.len() <= 4_096 && !normalized.is_empty() {
-                    publisher_insert.execute(params![edition_id, i64::try_from(position).map_err(error)?, publisher, normalized]).map_err(error)?;
-                }
-            }
-        }
-        Ok(())
-    })?;
-    materialize_edition_identities(connection)
-}
-
 fn import_works(connection: &mut Connection, path: &Path, limit: Option<usize>) -> Result<usize, MetadataError> {
     let count = read_open_library_resumable::<WorkRecord>(connection, path, limit, "works", |transaction, records| {
         let mut bibliography_insert = transaction.prepare_cached("INSERT INTO work_bibliography_stage(work_id,title,normalized_title) VALUES(?1,?2,?3)").map_err(error)?;
-        let mut description_insert = transaction.prepare_cached("INSERT INTO work_description_stage(work_id,description) VALUES(?1,?2)").map_err(error)?;
         let mut classification_insert = transaction.prepare_cached("INSERT INTO work_classification_stage(work_id,scheme,notation) VALUES(?1,?2,?3)").map_err(error)?;
         let mut author_insert = transaction.prepare_cached("INSERT INTO work_author_stage(work_id,position,author_id) VALUES(?1,?2,?3)").map_err(error)?;
         let mut referenced = transaction.prepare_cached("SELECT EXISTS(SELECT 1 FROM edition WHERE work_id=?1)").map_err(error)?;
+        let mut description_insert = transaction.prepare_cached("INSERT INTO work_description_stage(work_id,description) VALUES(?1,?2)").map_err(error)?;
         for record in records {
             let Some(work_id) = open_library_id(&record.key, 'W') else { continue };
             if !referenced.query_row([work_id], |row| row.get::<_, bool>(0)).map_err(error)? {
@@ -304,32 +232,6 @@ fn import_works(connection: &mut Connection, path: &Path, limit: Option<usize>) 
     let retained: i64 = connection.query_row("SELECT COUNT(DISTINCT work_id) FROM edition WHERE work_id IS NOT NULL", (), |row| row.get(0)).map_err(error)?;
     println!("read {count} work records; retained {retained} referenced by a retained edition");
     Ok(count)
-}
-
-fn import_work_titles(connection: &mut Connection, path: &Path, limit: Option<usize>) -> Result<(), MetadataError> {
-    if completed_phase(connection, "work_titles_materialize")?.is_some() {
-        return Ok(());
-    }
-    read_open_library_resumable::<WorkRecord>(connection, path, limit, "work_titles", |transaction, records| {
-        let mut insert = transaction.prepare_cached("INSERT INTO work_bibliography_stage(work_id,title,normalized_title) VALUES(?1,?2,?3)").map_err(error)?;
-        let mut referenced = transaction.prepare_cached("SELECT EXISTS(SELECT 1 FROM edition WHERE work_id=?1)").map_err(error)?;
-        for record in records {
-            let Some(work_id) = open_library_id(&record.key, 'W') else { continue };
-            if !referenced.query_row([work_id], |row| row.get::<_, bool>(0)).map_err(error)? {
-                continue;
-            }
-            let Some(title) = record.title.as_deref().map(compact_text).filter(|title| !title.is_empty() && title.len() <= 4_096) else { continue };
-            let normalized_title = metadata_contract::matching::bibliographic_title_match_key(&title);
-            if !normalized_title.is_empty() {
-                insert.execute(params![work_id, title, normalized_title]).map_err(error)?;
-                if let Some(subtitle) = record.subtitle.as_deref().map(compact_text).filter(|s| !s.is_empty() && s.len() <= 4096) {
-                    transaction.execute("INSERT OR REPLACE INTO work_subtitle VALUES(?1,?2,?3)", params![work_id, subtitle, metadata_contract::matching::bibliographic_title_match_key(&format!("{title}: {subtitle}"))]).map_err(error)?;
-                }
-            }
-        }
-        Ok(())
-    })?;
-    materialize_work_titles(connection)
 }
 
 fn import_authors(connection: &mut Connection, path: &Path, limit: Option<usize>) -> Result<usize, MetadataError> {
@@ -382,8 +284,6 @@ fn materialize_editions(connection: &mut Connection) -> Result<(), MetadataError
                  SELECT edition_id,position,name,normalized_name FROM edition_publisher_stage ORDER BY edition_id,position;
              INSERT OR IGNORE INTO edition_classification(edition_id,scheme,notation)
                  SELECT edition_id,scheme,notation FROM edition_classification_stage ORDER BY edition_id,scheme,notation;
-             INSERT OR IGNORE INTO edition_work_classification(work_id,scheme,notation)
-                 SELECT work_id,scheme,notation FROM edition_work_classification_stage ORDER BY work_id,scheme,notation;
              INSERT OR IGNORE INTO edition_author(edition_id,position,author_id)
                  SELECT edition_id,position,author_id FROM edition_author_stage ORDER BY edition_id,position;
              DROP TABLE edition_stage;
@@ -391,31 +291,10 @@ fn materialize_editions(connection: &mut Connection) -> Result<(), MetadataError
              DROP TABLE edition_bibliography_stage;
              DROP TABLE edition_publisher_stage;
              DROP TABLE edition_classification_stage;
-             DROP TABLE edition_work_classification_stage;
              DROP TABLE edition_author_stage;",
         )
         .map_err(error)?;
     mark_materialized(&transaction, "editions_materialize")?;
-    mark_materialized(&transaction, "edition_identities_materialize")?;
-    transaction.commit().map_err(error)
-}
-
-fn materialize_edition_identities(connection: &mut Connection) -> Result<(), MetadataError> {
-    if completed_phase(connection, "edition_identities_materialize")?.is_some() {
-        return Ok(());
-    }
-    let transaction = connection.transaction().map_err(error)?;
-    transaction
-        .execute_batch(
-            "INSERT OR REPLACE INTO edition_bibliography(edition_id,title,normalized_title,book_year)
-                 SELECT edition_id,title,normalized_title,book_year FROM edition_bibliography_stage ORDER BY normalized_title,edition_id;
-             INSERT OR IGNORE INTO edition_publisher(edition_id,position,name,normalized_name)
-                 SELECT edition_id,position,name,normalized_name FROM edition_publisher_stage ORDER BY edition_id,position;
-             DROP TABLE edition_bibliography_stage;
-             DROP TABLE edition_publisher_stage;",
-        )
-        .map_err(error)?;
-    mark_materialized(&transaction, "edition_identities_materialize")?;
     transaction.commit().map_err(error)
 }
 
@@ -441,23 +320,6 @@ fn materialize_works(connection: &mut Connection) -> Result<(), MetadataError> {
         )
         .map_err(error)?;
     mark_materialized(&transaction, "works_materialize")?;
-    mark_materialized(&transaction, "work_titles_materialize")?;
-    transaction.commit().map_err(error)
-}
-
-fn materialize_work_titles(connection: &mut Connection) -> Result<(), MetadataError> {
-    if completed_phase(connection, "work_titles_materialize")?.is_some() {
-        return Ok(());
-    }
-    let transaction = connection.transaction().map_err(error)?;
-    transaction
-        .execute_batch(
-            "INSERT OR REPLACE INTO work_bibliography(work_id,title,normalized_title)
-                 SELECT work_id,title,normalized_title FROM work_bibliography_stage ORDER BY normalized_title,work_id;
-             DROP TABLE work_bibliography_stage;",
-        )
-        .map_err(error)?;
-    mark_materialized(&transaction, "work_titles_materialize")?;
     transaction.commit().map_err(error)
 }
 
@@ -509,7 +371,7 @@ pub(crate) fn compact_text(value: &str) -> String {
 
 /// Locale-independent key for conservative equality matching. Punctuation and
 /// accents are not edition identity; token order is retained.
-pub(crate) use metadata_contract::matching::{author_match_keys, author_match_tokens, bibliographic_match_key};
+pub(crate) use metadata_contract::matching::{author_match_tokens, bibliographic_match_key};
 
 pub(crate) fn book_year(value: &str) -> Option<i32> {
     let mut years = BTreeSet::new();

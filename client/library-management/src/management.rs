@@ -3,7 +3,6 @@ use crate::executor::{BackendOutput, BackendSend};
 use crate::library::{LibraryHandle, LibraryOpenOptions};
 use crate::{LibraryId, ManagementError};
 use account_client::{Session, Url};
-use client_platform_runtime::profiling::StartupStage;
 use cpu_contract::CpuHost;
 use library_registry::{LibraryConfiguration, LibraryEntry, LibraryRegistry, RemoteReset};
 use library_services::account::LibraryAccount;
@@ -90,10 +89,7 @@ impl LibraryService {
         if self.try_handle(&id).is_some() {
             return Ok(());
         }
-        let (options, reset_token) = {
-            let _stage = StartupStage::new("library storage options");
-            self.open_options(id).await?
-        };
+        let (options, reset_token) = self.open_options(id).await?;
         #[cfg(not(target_arch = "wasm32"))]
         let options = LibraryOpenOptions { reset_local_presence: reset_local_presence || options.reset_local_presence, ..options };
         #[cfg(target_arch = "wasm32")]
@@ -297,11 +293,8 @@ impl LibraryService {
     }
 
     pub async fn open(self: &Arc<Self>, library_id: &LibraryId) -> Result<(), ManagementError> {
-        let _stage = StartupStage::new("library open total");
         let library_id = *library_id;
-        let waiting = StartupStage::new("library open lock wait");
         let _opening = self.opening.lock().await;
-        drop(waiting);
         let result = self.open_handle(library_id, false).await;
         #[cfg(not(target_arch = "wasm32"))]
         if result.is_err() {
@@ -312,29 +305,25 @@ impl LibraryService {
 
     /// Resolve account access, folder recovery, and storage policy in one registry command.
     pub async fn open_options(self: &Arc<Self>, library_id: LibraryId) -> Result<(LibraryOpenOptions, Option<RemoteReset>), ManagementError> {
-        let queued = StartupStage::new("storage options queue and worker scheduling");
         self.run(move |service| {
-            drop(queued);
-            let _worker = StartupStage::new("storage options worker execution");
-            let session = StartupStage::measure("storage account lookup", || service.current_account_on_storage())?;
-            let mut configuration = StartupStage::measure("storage library configuration", || service.config.registry.configuration(&library_id))?;
+            let session = service.current_account_on_storage()?;
+            let mut configuration = service.config.registry.configuration(&library_id)?;
             if !configuration.accessible_to_account(session.as_ref().map(Session::identity).as_deref()) {
                 return Err(ManagementError::from(OperationError::classified(Failure::SignInRequired, "sign in to the account that owns this library")));
             }
             #[cfg(not(target_arch = "wasm32"))]
             let (entry, storage_identity, recovered) = {
-                let root = StartupStage::measure("storage configured parent lookup", || service.effective_library_root())?;
-                StartupStage::measure("storage root validation and recovery", || service.config.registry.recover_library_root(&library_id, &root))?
+                let root = service.effective_library_root()?;
+                service.config.registry.recover_library_root(&library_id, &root)?
             };
             #[cfg(target_arch = "wasm32")]
             let entry = service.config.registry.entry(&library_id)?.ok_or_else(|| ManagementError::from(format!("library not found: {library_id}")))?;
             if !configuration.device_only() {
                 if let Some(session) = &session {
-                    configuration = StartupStage::measure("storage account binding", || service.config.registry.bind_library_account(&library_id, &session.identity()))?;
+                    configuration = service.config.registry.bind_library_account(&library_id, &session.identity())?;
                 }
             }
-            let reset_token = StartupStage::measure("storage pending reset lookup", || service.config.registry.remote_reset(&library_id))?;
-            let _assembly = StartupStage::new("storage open-options assembly");
+            let reset_token = service.config.registry.remote_reset(&library_id)?;
             let asset_storage_enabled = configuration.asset_storage_enabled();
             let remote_id = configuration.remote(&library_id);
             let owner = match configuration {

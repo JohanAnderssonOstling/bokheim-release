@@ -295,7 +295,8 @@ fn identifier_scheme_from_type(identifier_type: &MetadataIdentifierType) -> Opti
 /// metadata. Nested legacy wrappers such as OEB `<dc-metadata>` are included.
 pub(super) fn parse_opf_metadata(document: &Node) -> DeclaredMetadata {
     let mut metadata = DeclaredMetadata::default();
-    let Some(block) = document.descendants().find(|node| node.name == "metadata") else { return metadata };
+    // OEB 1 packages capitalise Dublin Core elements (`dc:Creator`).
+    let Some(block) = document.descendants().find(|node| node.name.eq_ignore_ascii_case("metadata")) else { return metadata };
     let mut parsed_identifiers = Vec::<(Option<String>, MetadataIdentifier)>::new();
     let mut identifier_type_refinements = Vec::<(String, MetadataIdentifierType)>::new();
     // Each credit with whether it is a `dc:creator` rather than a `dc:contributor`.
@@ -305,7 +306,8 @@ pub(super) fn parse_opf_metadata(document: &Node) -> DeclaredMetadata {
         let attr = |name| node.attr(name).map(str::to_owned);
         let text = node.text();
         let text = text.trim();
-        match node.name.as_str() {
+        let element = node.name.to_ascii_lowercase();
+        match element.as_str() {
             "meta" => {
                 // EPUB 3 refinements carry text; EPUB 2 metas use name/content.
                 let Some(property) = node.attr("property").or_else(|| node.attr("name")) else { continue };
@@ -333,7 +335,7 @@ pub(super) fn parse_opf_metadata(document: &Node) -> DeclaredMetadata {
             }
             "creator" | "contributor" => {
                 let roles = node.attr("role").filter(|role| !role.trim().is_empty()).map(CreatorRole::new).into_iter().collect();
-                credits.push((node.name == "creator", MetadataCredit { id: attr("id"), name: text.to_owned(), file_as: attr("file-as"), roles }));
+                credits.push((element == "creator", MetadataCredit { id: attr("id"), name: text.to_owned(), file_as: attr("file-as"), roles }));
             }
             "description" if metadata.description.is_empty() => metadata.description = text.to_owned(),
             "publisher" => metadata.publishers.push(text.to_owned()),
@@ -560,6 +562,7 @@ mod tests {
                     <dc:contributor id="editor">An Editor</dc:contributor>
                     <meta refines="#editor" property="role" scheme="marc:relators" content="edt"/>
                     <dc:contributor>Untyped Credit</dc:contributor>
+                    <dc:Creator>An OEB Author</dc:Creator>
                 </metadata>
             </package>"##,
         ));
@@ -567,7 +570,8 @@ mod tests {
         assert_eq!(metadata.credits[0].id.as_deref(), Some("translator"));
         let roles = metadata.credits.iter().map(|credit| credit.roles.iter().map(CreatorRole::as_str).collect::<Vec<_>>()).collect::<Vec<_>>();
         // A role-less creator defaults to author only after refinements apply.
-        assert_eq!(roles, [vec!["trl"], vec!["aut"], vec!["ann", "aut", "dto"], vec!["aut"], vec!["edt"], vec![]]);
+        assert_eq!(roles, [vec!["trl"], vec!["aut"], vec!["ann", "aut", "dto"], vec!["aut"], vec!["edt"], vec![], vec!["aut"]]);
+        assert_eq!(metadata.credits[6].name, "An OEB Author");
     }
 }
 

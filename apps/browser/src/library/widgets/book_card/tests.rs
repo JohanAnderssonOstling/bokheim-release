@@ -15,6 +15,7 @@ fn row() -> BookCardRow {
         author: "Writer".into(),
         progress: 0.0,
         downloaded: true,
+        no_cover: false,
         format_category: LibraryFileTypeFilter::Book,
         audiobook_duration_ms: None,
         size_bytes: None,

@@ -339,11 +339,7 @@ impl Libraries {
             && self.opening_libraries.insert(library_id)
         {
             let management = self.backend.management.clone();
-            #[cfg(target_os = "android")]
-            let opening = client_platform_runtime::profiling::StartupStage::new("selected library request through UI callback");
             cx.spawn(async move |libraries, cx| {
-                #[cfg(target_os = "android")]
-                let _stage = opening;
                 let result = management.open_library(library_id).await;
                 let _ = libraries.update(cx, |libraries, cx| {
                     libraries.opening_libraries.remove(&library_id);
@@ -378,8 +374,6 @@ impl Libraries {
             return Ok(session.clone());
         }
         let library = self.backend.management.library(library_id)?;
-        #[cfg(target_os = "android")]
-        let _stage = client_platform_runtime::profiling::StartupStage::new("library UI session construction");
         let session = cx.new(|cx| LibrarySession::with_navigation(self.backend.management.clone(), library, self.page_navigation.clone(), cx));
         cx.subscribe(&session, |_, _, request: &OpenBookRequested, cx| cx.emit(request.clone())).detach();
         self.sessions.insert(library_id, session.clone());

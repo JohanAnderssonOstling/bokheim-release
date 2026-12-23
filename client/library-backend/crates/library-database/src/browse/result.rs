@@ -1,10 +1,9 @@
 //! One complete ordered browse result per query.
 use super::books::BookQuery;
-use super::profile::Stage;
 use super::{BrowseOptions, LibraryBrowseData};
 use crate::{Database, DatabaseError, text_search::TextMatchPage};
 use content_address::BookId;
-use library_model::{BookCardRow, BrowseEntry, BrowseLocation, BrowsePathSegment, BrowseRow, BrowseSection, DirId, LibraryBrowseQuery, LibraryFormatCount, LibraryLanguageCount, NotebookContents};
+use library_model::{BookCardRow, BrowseEntry, BrowseLocation, BrowsePathSegment, BrowseRow, BookTextMatchPage, BrowseSection, DirId, LibraryBrowseQuery, LibraryFormatCount, LibraryLanguageCount, NotebookContents};
 use rusqlite::Connection;
 use std::collections::{BTreeSet, HashMap};
 mod sources;
@@ -24,6 +23,8 @@ pub(crate) struct BrowseResult {
     path: Vec<BrowsePathSegment>,
     language_counts: Vec<LibraryLanguageCount>,
     format_counts: Vec<LibraryFormatCount>,
+    /// Text-search hits per book row.
+    hits: HashMap<i64, usize>,
 }
 
 impl BrowseResult {
@@ -51,7 +52,13 @@ impl BrowseResult {
             })
             .collect::<Vec<_>>();
         entries.extend(self.direct.iter().map(card));
-        Ok(LibraryBrowseData { entries: entries.into(), path: self.path, language_counts: self.language_counts, format_counts: self.format_counts, ..Default::default() })
+        // Hit counts size each book's result paginator before any excerpt loads.
+        let notebook = self
+            .hits
+            .iter()
+            .filter_map(|(row, &total)| Some((cards.get(row)?.library_file()?, NotebookContents::Matches(BookTextMatchPage { total, ..Default::default() }))))
+            .collect();
+        Ok(LibraryBrowseData { entries: entries.into(), path: self.path, language_counts: self.language_counts, format_counts: self.format_counts, notebook })
     }
 }
 
@@ -106,11 +113,16 @@ impl Database {
     fn scope_book_rows(&self, location: BrowseLocation, query: &BookQuery<'_>) -> Result<BTreeSet<i64>, DatabaseError> {
         let options = query.options;
         let books = match location {
-            BrowseLocation::Folder(_) | BrowseLocation::Subject(_) | BrowseLocation::Catalog(_) => query.tree_books(location, true)?.into_iter().map(|(book, _)| book).collect(),
+            BrowseLocation::RemoteCatalog(_) => return Err("remote catalog selection requires a loaded feed page".into()),
+            BrowseLocation::Folder(_) | BrowseLocation::Subject(_) | BrowseLocation::Catalog(_) => query.tree_books(location, true, &[])?.into_iter().map(|(book, _)| book).collect(),
             BrowseLocation::Author(author) => query.author_books(author)?,
+            BrowseLocation::Collection(collection) => match collection {
+                Some(id) => query.collection_books(id)?,
+                None => Vec::new(),
+            },
             BrowseLocation::CatalogAuthor(Some(author)) => query.author_books(Some(author))?,
             BrowseLocation::Books | BrowseLocation::CatalogAuthor(None) => query.ordered()?,
-            BrowseLocation::Home(shelf) => self.home_shelves()?.into_iter().filter(|found| shelf.is_none_or(|shelf| found.shelf == shelf)).flat_map(|found| found.books.into_iter().map(|(book, _)| book)).collect(),
+            BrowseLocation::Home(shelf) => self.home_shelves(options.file_types)?.into_iter().filter(|found| found.shelf == shelf).flat_map(|found| found.books).collect(),
             BrowseLocation::Notebook => self.notebook_book_ids(options)?,
             BrowseLocation::TextSearch => self.text_search_ids(options, None)?.into_iter().map(|(book, _)| book).collect(),
         };

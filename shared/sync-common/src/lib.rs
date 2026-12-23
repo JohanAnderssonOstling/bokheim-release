@@ -14,10 +14,10 @@ pub use protobuf_wire::typed as http;
 mod http_contracts;
 pub use wire;
 mod protocol;
-pub use protocol::{validate_pull_batch, validate_push_response, MutationIssue, PushBatcher, ValidatedPushResponse};
+pub use protocol::{MutationIssue, PushBatcher, ValidatedPushResponse, validate_pull_batch, validate_push_response};
 
 pub use content_address::BookId;
-pub use thumbnail_contract::MAX_THUMBNAIL_BYTES;
+pub use thumbnail_contract::{MAX_THUMBNAIL_BYTES, is_stored_thumbnail};
 
 /// Deterministic content-address fixture shared by protocol client and server tests.
 
@@ -35,7 +35,7 @@ pub type LibraryId = uuid::Uuid;
 pub type SyncGeneration = uuid::Uuid;
 /// Stored-state format required by this release, independent of HTTP and SQL schema versions.
 /// The payload schema and conversion remain client-owned; the relay uses this only for readiness.
-pub const STATE_STORAGE_VERSION: u32 = 42;
+pub const STATE_STORAGE_VERSION: u32 = 44;
 
 /// Normal pull-page target; a larger value is delivered on its own.
 /// The delivery allowance bounds ordinary pages below 4096 entries.

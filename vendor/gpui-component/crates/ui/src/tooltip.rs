@@ -538,7 +538,9 @@ impl Render for TooltipOverlay {
                 }
             })),
         )
-        .with_priority(2)
+        // Tooltips are transient and belong above every application layer,
+        // including popups that set their own deferred priority.
+        .with_priority(usize::MAX)
         .into_any_element()
     }
 }

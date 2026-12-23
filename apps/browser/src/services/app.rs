@@ -48,4 +48,9 @@ impl AppServices {
     pub fn save_kobo_auto_rotate(&self, enabled: bool, cx: &mut App) {
         (self.save_kobo_auto_rotate)(enabled, cx);
     }
+
+    #[cfg(feature = "kobo")]
+    pub async fn close_for_storage_export(&self) -> Result<(), library_management::ManagementError> {
+        self.backend.management.close_for_storage_export().await
+    }
 }

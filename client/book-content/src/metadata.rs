@@ -82,6 +82,37 @@ pub struct DeclaredMetadata {
     pub properties: Vec<MetadataProperty>,
 }
 
+impl DeclaredMetadata {
+    /// Refinements apply only to their collection, never to a title or credit.
+    pub fn collections(&self) -> Vec<book_model::BookCollection> {
+        let mut collections = Vec::new();
+        for (index, property) in self.properties.iter().enumerate() {
+            let position_key = match property.property.as_str() {
+                "belongs-to-collection" => "group-position",
+                "calibre:series" => "calibre:series_index",
+                "comicinfo:Series" => "comicinfo:Number",
+                "fb2:sequence:name" => "fb2:sequence:number",
+                _ => continue,
+            };
+            let mut parsed = book_model::parse_collection_values(&[property.value.clone()], &format!("file:{}", property.property));
+            let target = property.id.as_ref().map(|id| format!("#{id}"));
+            let position = if position_key == "fb2:sequence:number" {
+                self.properties.get(index + 1).filter(|candidate| candidate.property == position_key)
+            } else {
+                self.properties.iter().find(|candidate| candidate.property == position_key && (position_key != "group-position" || target.is_some() && candidate.refines == target))
+            };
+            if let Some(position) = position {
+                for collection in &mut parsed {
+                    collection.position = Some(position.value.clone());
+                    collection.raw.push(position.value.clone());
+                }
+            }
+            collections.extend(parsed);
+        }
+        book_model::merge_collections(collections)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MetadataProperty {
     pub id: Option<String>,

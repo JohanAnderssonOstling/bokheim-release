@@ -1,6 +1,5 @@
 //! Portable account HTTP contracts shared by clients and account transports.
 
-use content_address::BookId;
 use serde::{Deserialize, Serialize};
 
 mod billing;
@@ -108,15 +107,6 @@ pub struct LibraryStorageUsage {
     pub used_bytes: u64,
 }
 
-pub const MAX_ACCOUNT_STORAGE_BOOKS: usize = 100;
-
-/// An account-owned book's charged bytes. Titles remain client-owned metadata.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BookStorageUsage {
-    pub book_id: BookId,
-    pub used_bytes: u64,
-}
-
 /// Everything an account settings screen needs in one server response.
 /// Device-local storage remains a client concern.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,23 +115,4 @@ pub struct AccountSnapshotResponse {
     pub deleted_library_ids: Vec<LibraryId>,
     pub storage: StorageUsage,
     pub library_storage: Vec<LibraryStorageUsage>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionSummary {
-    pub session_id: String,
-    pub created_at: i64,
-    pub expires_at: i64,
-    pub current: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SessionRevocation {
-    pub revoked: bool,
-    pub signed_out: bool,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct OtherSessionsRevocationResponse {
-    pub revoked: u64,
 }

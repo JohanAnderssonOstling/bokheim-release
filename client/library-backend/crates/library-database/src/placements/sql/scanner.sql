@@ -28,7 +28,7 @@ SELECT EXISTS(
 
 -- name: scanner_known_books?
 -- param: mp3_folder_format: i64
-SELECT bd.local_hash,b.content_hash,bd.dir_id,bd.file_name,CASE WHEN EXISTS(SELECT 1 FROM sync_state_version v WHERE v.state_kind='book_add' AND v.state_key=b.content_hash AND v.state_subkey='' AND v.body IS NOT NULL) THEN b.format END,
+SELECT bd.local_hash,b.content_hash,bd.dir_id,bd.file_name,CASE WHEN EXISTS(SELECT 1 FROM sync_state_version v WHERE v.state_kind='book_add' AND v.state_key=b.content_hash AND v.state_subkey='' AND v.body IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM collection_inspection_pending pending WHERE pending.content_hash=b.content_hash) THEN b.format END,
        b.format,b.duration_ms,CAST(b.toc_json AS BLOB),CAST(b.tracks_json AS BLOB),
        CASE WHEN b.format=:mp3_folder_format THEN NOT EXISTS(SELECT 1 FROM local_audiobook_content WHERE book_id=b.content_hash) ELSE 0 END
 FROM book_dir bd JOIN book b ON b.row_id=bd.book_row_id
@@ -40,6 +40,8 @@ SELECT id,parent_id,name,deleted_at IS NULL FROM dir;
 -- name: scanner_tombstoned_files?
 SELECT removed.dir_id,removed.file_name FROM book_dir removed JOIN book b ON b.row_id=removed.book_row_id
 WHERE removed.file_name IS NOT NULL AND (removed.deleted_at IS NOT NULL OR b.deleted_at IS NOT NULL)
+-- Only retained bytes are skipped; a file put back after removal is imported.
+AND EXISTS(SELECT 1 FROM local_file_projection p WHERE p.content_hash=b.content_hash AND p.dir_id=removed.dir_id)
 AND NOT EXISTS(SELECT 1 FROM book_dir live JOIN book owner ON owner.row_id=live.book_row_id
     WHERE live.dir_id=removed.dir_id AND live.file_name=removed.file_name AND live.deleted_at IS NULL AND owner.deleted_at IS NULL);
 

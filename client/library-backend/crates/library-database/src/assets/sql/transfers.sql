@@ -33,15 +33,13 @@ ORDER BY content_hash LIMIT :limit;
 -- name: pending_thumbnail_downloads?
 -- param: after: Option<&BookId>
 -- param: limit: i64
--- Books whose cover this device should fetch: no local thumbnail and none
--- being generated, and either the server has one or the book's bytes are not
--- here to generate one from.
+-- Books whose cover this device should fetch: no local thumbnail and no bytes
+-- here to generate one from, so pending work could not finish locally either.
 SELECT b.content_hash FROM book b
 LEFT JOIN book_transfer transfer ON transfer.content_hash = b.content_hash
 WHERE b.content_hash > COALESCE(:after,X'') AND b.content_hash != '' AND b.deleted_at IS NULL
-  AND COALESCE(transfer.cover_state NOT IN ('ready', 'pending'), 1)
-  AND (COALESCE(transfer.server_has_cover, 0)
-       OR NOT EXISTS(SELECT 1 FROM library_book_presence presence WHERE presence.book_row_id=b.row_id AND presence.downloaded=1))
+  AND transfer.cover_state IS NOT 'ready'
+  AND NOT EXISTS(SELECT 1 FROM library_book_presence presence WHERE presence.book_row_id=b.row_id AND presence.downloaded=1)
 ORDER BY b.content_hash LIMIT :limit;
 
 -- name: transfer_mark_stored_book!
@@ -60,22 +58,15 @@ FROM book b JOIN book_dir bd ON bd.book_row_id=b.row_id
 WHERE b.content_hash=:content_hash AND b.deleted_at IS NULL AND bd.deleted_at IS NULL
 ON CONFLICT(book_id,dir_id) DO UPDATE SET byte_hash=excluded.byte_hash;
 
--- name: record_remote_asset!
--- param: kind: &str
+-- name: record_remote_book!
 -- param: content_hash: &BookId
-INSERT INTO book_transfer(content_hash, server_has_book, server_has_cover)
-SELECT content_hash, :kind = 'book', :kind = 'thumbnail' FROM book WHERE content_hash = :content_hash
-ON CONFLICT(content_hash) DO UPDATE SET
-    server_has_book = server_has_book OR excluded.server_has_book,
-    server_has_cover = server_has_cover OR excluded.server_has_cover;
+INSERT INTO book_transfer(content_hash, server_has_book)
+SELECT content_hash, 1 FROM book WHERE content_hash = :content_hash
+ON CONFLICT(content_hash) DO UPDATE SET server_has_book = 1;
 
--- name: forget_remote_asset!
--- param: kind: &str
+-- name: forget_remote_book!
 -- param: content_hash: &BookId
-UPDATE book_transfer SET
-    server_has_book = server_has_book AND :kind != 'book',
-    server_has_cover = server_has_cover AND :kind != 'thumbnail'
-WHERE content_hash = :content_hash;
+UPDATE book_transfer SET server_has_book = 0 WHERE content_hash = :content_hash;
 
 -- name: record_cover_presence_present!
 -- param: hashes: &str
@@ -86,22 +77,6 @@ JOIN book b ON b.content_hash = unhex(requested.value)
 WHERE true
 ON CONFLICT(content_hash) DO UPDATE SET server_has_cover = 1
 WHERE book_transfer.server_has_cover = 0;
-
--- name: record_cover_presence_missing!
--- param: hashes: &str
-UPDATE book_transfer SET server_has_cover = 0
-WHERE server_has_cover = 1
-  AND content_hash IN (SELECT unhex(value) FROM json_each(:hashes));
-
--- name: complete_cover_downloads_ready!
--- param: hashes: &str
-INSERT INTO book_transfer(content_hash, cover_state)
-SELECT b.content_hash, 'ready'
-FROM json_each(:hashes) requested
-JOIN book b ON b.content_hash = unhex(requested.value)
-WHERE b.deleted_at IS NULL
-ON CONFLICT(content_hash) DO UPDATE SET cover_state = 'ready'
-WHERE book_transfer.cover_state IS NOT 'ready';
 
 
 -- name: asset_clear_downloaded_placements !

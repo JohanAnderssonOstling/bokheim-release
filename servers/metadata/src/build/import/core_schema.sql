@@ -54,20 +54,6 @@ CREATE TABLE snapshot(
                 work_id INTEGER PRIMARY KEY,
                 description TEXT NOT NULL
              ) STRICT;
-             CREATE TABLE edition_description(
-                edition_id INTEGER PRIMARY KEY,
-                description TEXT NOT NULL
-             ) STRICT;
-             CREATE TABLE edition_description_work(
-                work_id INTEGER NOT NULL,
-                edition_id INTEGER NOT NULL,
-                PRIMARY KEY(work_id,edition_id)
-             ) WITHOUT ROWID;
-             CREATE TABLE edition_description_isbn(
-                isbn13 INTEGER NOT NULL,
-                edition_id INTEGER NOT NULL,
-                PRIMARY KEY(isbn13,edition_id)
-             ) WITHOUT ROWID;
              CREATE TABLE edition_publisher(
                 edition_id INTEGER NOT NULL,
                 position INTEGER NOT NULL,
@@ -99,12 +85,6 @@ CREATE TABLE snapshot(
                 PRIMARY KEY(normalized_title,normalized_subtitle,normalized_author,book_year,normalized_publisher,scheme,notation)
              ) WITHOUT ROWID;
              CREATE INDEX title_author_classification_lookup ON title_author_classification(normalized_title,normalized_subtitle,normalized_author,book_year,normalized_publisher);
-             CREATE TABLE edition_work_classification(
-                work_id INTEGER NOT NULL,
-                scheme INTEGER NOT NULL CHECK(scheme IN (1,2)),
-                notation TEXT NOT NULL,
-                PRIMARY KEY(work_id,scheme,notation)
-             ) WITHOUT ROWID;
              CREATE TABLE work_classification(
                 work_id INTEGER NOT NULL,
                 scheme INTEGER NOT NULL CHECK(scheme IN (1,2)),
@@ -146,7 +126,6 @@ CREATE TABLE snapshot(
              CREATE TABLE edition_bibliography_stage(edition_id INTEGER NOT NULL, title TEXT NOT NULL, normalized_title TEXT NOT NULL, book_year INTEGER);
              CREATE TABLE edition_publisher_stage(edition_id INTEGER NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, normalized_name TEXT NOT NULL);
              CREATE TABLE edition_classification_stage(edition_id INTEGER NOT NULL, scheme INTEGER NOT NULL, notation TEXT NOT NULL);
-             CREATE TABLE edition_work_classification_stage(work_id INTEGER NOT NULL, scheme INTEGER NOT NULL, notation TEXT NOT NULL);
              CREATE TABLE edition_author_stage(edition_id INTEGER NOT NULL, position INTEGER NOT NULL, author_id INTEGER NOT NULL);
              CREATE TABLE work_classification_stage(work_id INTEGER NOT NULL, scheme INTEGER NOT NULL, notation TEXT NOT NULL);
              CREATE TABLE work_bibliography_stage(work_id INTEGER NOT NULL, title TEXT NOT NULL, normalized_title TEXT NOT NULL);
@@ -154,7 +133,7 @@ CREATE TABLE snapshot(
              CREATE TABLE work_author_stage(work_id INTEGER NOT NULL, position INTEGER NOT NULL, author_id INTEGER NOT NULL);
              CREATE TABLE author_stage(author_id INTEGER NOT NULL, name TEXT);
              CREATE TABLE author_identifier_stage(author_id INTEGER NOT NULL, authority TEXT NOT NULL, external_id TEXT NOT NULL);
-             INSERT INTO metadata_metric(name,value) VALUES('builder_schema_version',11);
+             INSERT INTO metadata_metric(name,value) VALUES('builder_schema_version',13);
 
 -- Optional subtitle indexes preserve compatibility with older query snapshots.
 CREATE TABLE IF NOT EXISTS edition_subtitle(edition_id INTEGER PRIMARY KEY, subtitle TEXT NOT NULL, normalized_title TEXT NOT NULL);

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io;
 
 use serde::{Deserialize, Serialize};
@@ -131,6 +132,12 @@ impl<'de> Deserialize<'de> for Identifier {
 
 fn invalid_identifier() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "identifier value or source is invalid")
+}
+
+/// Keep existing identifiers first and retain each work or edition scope.
+pub fn merge_identifiers(values: impl IntoIterator<Item = Identifier>) -> Vec<Identifier> {
+    let mut seen = HashSet::new();
+    values.into_iter().filter(|id| seen.insert((id.scheme.clone(), id.lookup_value(), id.scope))).take(4096).collect()
 }
 
 /// Accept a complete ISBN value, optionally wrapped in an explicit ISBN label.

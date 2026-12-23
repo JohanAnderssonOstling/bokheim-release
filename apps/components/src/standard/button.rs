@@ -7,7 +7,7 @@ use gpui_component::button::{ButtonVariant, ButtonVariants};
 use gpui_component::{Disableable, Selectable, StyledExt};
 
 use crate::tokens::selected_surface;
-use crate::{RADIUS_SM, SPACE_MD, TEXT_SM, BrowserTheme, browser_theme, topbar_action_height_rem};
+use crate::{RADIUS_SM, SPACE_MD, TEXT_SM, BrowserTheme, browser_theme, settings_control_size_rem, topbar_action_height_rem};
 
 pub fn normal_button(id: impl Into<ElementId>) -> Button {
     Button::new(id).cursor_pointer().appearance(|button, window, cx| button_appearance(button, true, selected_surface, window, cx))
@@ -62,7 +62,7 @@ fn button_appearance(mut button: Button, fill: bool, selection: SelectionPaint, 
     } else {
         theme.hover
     };
-    let height = window.rem_size() * topbar_action_height_rem();
+    let height = window.rem_size() * if icon_only { topbar_action_height_rem() } else { settings_control_size_rem() };
     button
         .disabled(unavailable)
         .render_unstyled(window, cx)

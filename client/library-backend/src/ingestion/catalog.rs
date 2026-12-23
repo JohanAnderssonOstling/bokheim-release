@@ -14,49 +14,33 @@ use crate::ingestion::LibraryResources;
 
 impl LibraryResources {
     /// Use the selected catalog artwork for every explicitly imported entry.
-    /// Fetch or decode failure preserves existing artwork; publication errors
-    /// are still reported.
+    /// The catalog generates its covers like this device does, so the bytes
+    /// get the same cheap checks as a sync server download. Fetch failure or
+    /// unexpected bytes preserve existing artwork; publication errors are
+    /// still reported.
     async fn refresh_catalog_cover(&self, hash: BookId, entry: CardKey) -> Result<bool, LibraryError> {
-        let thumbnail = match async {
-            let Some(bytes) = library_catalog::fresh_catalog_cover(entry).await? else { return Ok(None) };
-            crate::executor::run_blocking(move || {
-                let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Jpeg);
-                let mut limits = image::Limits::default();
-                limits.max_alloc = Some(sync_common::MAX_THUMBNAIL_BYTES);
-                reader.limits(limits);
-                reader.decode().map_err(|error| LibraryError::from(error.to_string()))?;
-                Ok::<_, LibraryError>(Some(bytes))
-            })
-            .await?
-        }
-        .await
-        {
-            Ok(Some(thumbnail)) => thumbnail,
+        let thumbnail = match library_catalog::fresh_catalog_cover(entry).await {
+            Ok(Some(bytes)) if sync_common::is_stored_thumbnail(&bytes) => bytes,
+            Ok(Some(_)) => {
+                log::warn!("catalog cover for {hash} is not a stored JPEG; keeping the existing cover");
+                return Ok(false);
+            }
             Ok(None) => return Ok(false),
             Err(error) => {
                 log::warn!("catalog cover for {hash} unavailable; keeping the existing cover: {error}");
                 return Ok(false);
             }
         };
-        self.storage.write_thumbnail(&hash, thumbnail, true).await?;
-        let requests = self.requests.clone();
-        self.database
-            .run(move |database| {
-                database.complete_thumbnail_work(&hash, true)?;
-                requests.request(SyncBatch::books([]));
-                Ok(true)
-            })
-            .await
-    }
-
-    pub async fn import_catalog_download(&self, parent_id: DirId, book: CatalogBook, bytes: Vec<u8>) -> Result<BookId, LibraryError> {
-        self.import_catalog_reader(parent_id, book, Box::new(std::io::Cursor::new(bytes))).await
+        self.store_cover(hash, thumbnail, true).await?;
+        self.requests.request(SyncBatch::books([]));
+        Ok(true)
     }
 
     pub async fn import_catalog_reader(&self, parent_id: DirId, book: CatalogBook, reader: Box<dyn std::io::Read + Send>) -> Result<BookId, LibraryError> {
         let entry = book.key;
-        let extension = book.format().canonical_extension();
-        let name = if book.author.is_empty() { book.title } else { format!("{} - {}", book.author, book.title) };
+        let extension = book.file_format.canonical_extension();
+        let author = book.record.authors().map(|author| author.name()).collect::<Vec<_>>().join(", ");
+        let name = if author.is_empty() { book.record.title.clone() } else { format!("{author} - {}", book.record.title) };
         let file_name = format!("{}.{extension}", name.replace(['/', '\\', ':'], " ").trim());
         let import = self.validate_import(&parent_id, &file_name).await?;
         let staged = stage_import(&self.storage, &self.database, parent_id, &import.file_name, reader).await?;
@@ -72,7 +56,6 @@ mod tests {
     use crate::database::LibraryDatabase;
     use book_model::{BookDetails, BookFormat, BookRecord};
     use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
-    use library_database::catalog::import_record;
     use library_database::BookRegistration;
     use library_files::AssetStore;
     use library_model::{PublishedStagedBook, ROOT_DIR_ID};
@@ -93,7 +76,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn catalog_answers_follow_file_hashes_and_selected_audio_covers_preserve_files() {
+    async fn plain_imports_use_enrichment_and_selected_audio_covers_preserve_files() {
         let root = tempfile::tempdir().unwrap();
         let database = LibraryDatabase::open(":memory:").await.unwrap();
         database.run(move |database| database.initialize_library()).await.unwrap();
@@ -117,7 +100,6 @@ mod tests {
         let observation = verified.observation;
         let plan = database.query(move |database| database.plan_book_inspections(&[observation])).await.unwrap().remove(0);
         let epub_hash = plan.book_id;
-        let inspected = verified.inspect(&*cpu, plan).await.unwrap().unwrap();
         let epub_bytes = std::fs::read(epub_path).unwrap();
         let catalog = Connection::open_in_memory().unwrap();
         catalog.execute_batch(metadata_contract::catalog::SCHEMA).unwrap();
@@ -138,12 +120,15 @@ mod tests {
             let details = book_model::BookDetails { title: title.into(), subtitle: None, contributors: Vec::new(), book: book_model::BookMetadata { subjects, ..Default::default() } };
             catalog.execute("INSERT INTO book_metadata VALUES(?1,?2)", rusqlite::params![row, metadata_contract::record_transport::encode_details_bytes(&details).unwrap()]).unwrap();
         }
-        library_database::catalog::activate(catalog.serialize("main").unwrap().to_vec()).unwrap();
+        let catalog_dir = tempfile::tempdir().unwrap();
+        let catalog_path = catalog_dir.path().join("catalog.sqlite3");
+        std::fs::write(&catalog_path, &*catalog.serialize("main").unwrap()).unwrap();
+        library_database::catalog::activate_path(&catalog_path).unwrap();
 
         let assets = AssetStore::open(root.path().to_str().unwrap(), &root.path().join(".bokheim/private-assets"), None).unwrap();
         let old = cpu_contract::cover(&*cpu, picture([240, 20, 20])).await.unwrap();
         assets.write_thumbnail(&hash, old.clone(), true).await.unwrap();
-        database.run(move |database| database.complete_thumbnail_work(&hash, true)).await.unwrap();
+        database.run(move |database| database.record_covers_ready(&[hash])).await.unwrap();
         let story = root.path().join("Story");
         std::fs::create_dir(&story).unwrap();
         std::fs::write(story.join("01.mp3"), b"original audio and tags").unwrap();
@@ -154,44 +139,17 @@ mod tests {
         importer.storage = assets.clone();
         importer.events = events.clone();
         importer.cpu = cpu.clone();
-        // A renamed copy uses the catalog only when its actual bytes match.
+        // Only catalog downloads carry the catalog answer; a plain import of
+        // identical bytes uses ordinary enrichment.
         let import_source = tempfile::NamedTempFile::new().unwrap();
         fs::write(import_source.path(), epub_bytes.clone()).unwrap();
         let added = importer.import_stored_book(ROOT_DIR_ID, "renamed.epub".into(), import_source.path().to_owned()).await.unwrap().book_id;
         assert_eq!(database.run(move |database| database.book_for_local_content(epub_hash.to_hex().parse().unwrap())).await.unwrap(), Some(added));
-        let answer = database.run(move |database| database.local_book_metadata(added).map(|metadata| metadata.state.addition.record)).await.unwrap();
-        assert_eq!(answer.metadata.title, inspected.metadata.metadata.title);
-        assert_eq!(answer.book.subjects[0].source(), "catalog:concept");
-        assert_eq!(answer.book.subjects[0].code(), Some("concept:4107"));
-        assert_eq!(answer.book.subjects[0].authority(), Some("unified"));
-        assert!(database
-            .run({
-                let after = None;
-                move |database| database.enrichment_candidates(i64::MAX, after.as_ref(), Some(&[added]))
-            })
-            .await
-            .unwrap()
-            .0
-            .is_empty());
-        assert!(import_record(epub_hash.to_hex().parse().unwrap(), BookFormat::Pdf).unwrap().is_none());
-        assert!(import_record(content_address::ContentHash::from_bytes(key.0), BookFormat::Mp3Folder).unwrap().is_none());
-        // A valid EPUB with different bytes and the same embedded metadata must
-        // still use ordinary enrichment rather than a title/author match.
-        let mut different = epub_bytes.clone();
-        let end = different.len();
-        assert_eq!(&different[end - 22..end - 18], b"PK\x05\x06");
-        let comment = b"different edition";
-        different[end - 2..].copy_from_slice(&(comment.len() as u16).to_le_bytes());
-        different.extend_from_slice(comment);
-        let import_source = tempfile::NamedTempFile::new().unwrap();
-        fs::write(import_source.path(), different).unwrap();
-        let other = importer.import_stored_book(ROOT_DIR_ID, "different.epub".into(), import_source.path().to_owned()).await.unwrap().book_id;
-        assert_ne!(other, added);
         assert_eq!(
             database
                 .run({
                     let after = None;
-                    move |database| database.enrichment_candidates(i64::MAX, after.as_ref(), Some(&[other]))
+                    move |database| database.enrichment_candidates(i64::MAX, after.as_ref(), Some(&[added]))
                 })
                 .await
                 .unwrap()

@@ -8,7 +8,7 @@ mod outbox;
 mod public_registration;
 mod rate_limit;
 
-use crate::core::{AccountSession, AuthAttempt, AuthError, AccountIdentity, IssuedSession, SessionRevocation};
+use crate::core::{AuthAttempt, AuthError, AccountIdentity, IssuedSession};
 use account_contract::{EMAIL_MAX_BYTES, EMAIL_VERIFICATION_PIN_DIGITS, PASSWORD_MAX_BYTES};
 use chrono::{DateTime, Duration, Utc};
 use server_postgres::PostgresDatabase;
@@ -105,10 +105,6 @@ impl IdentityCache {
 
     fn invalidate_user(&self, user_id: &str) {
         self.invalidate(|_, entry| entry.user.user_id != user_id);
-    }
-
-    fn invalidate_other_sessions(&self, user_id: &str, preserved_session_id: &str) {
-        self.invalidate(|_, entry| entry.user.user_id != user_id || entry.session_id.as_deref() == Some(preserved_session_id));
     }
 
     fn invalidate(&self, keep: impl Fn(&str, &CachedIdentity) -> bool) {
@@ -402,94 +398,6 @@ impl PostgresAccountService {
             None => self.identity_cache.invalidate_token(&token_hash),
         }
         Ok(())
-    }
-
-    pub async fn list_sessions(&self, access_token: &str) -> Result<Vec<AccountSession>, AuthError> {
-        if !valid_urlsafe_secret(access_token, TOKEN_LEN) {
-            return Err(AuthError::InvalidCredentials);
-        }
-        let access_hash = crypto::sha256_hex(access_token.as_bytes());
-        let sessions: Vec<(String, DateTime<Utc>, DateTime<Utc>, bool)> = sqlx::query_as(
-            "SELECT sessions.id,
-                    sessions.created_at,
-                    sessions.refresh_expires_at,
-                    sessions.id = current_token.session_id
-             FROM auth_token AS current_token
-             JOIN auth_session AS sessions ON sessions.user_id = current_token.user_id
-             WHERE current_token.token_hash = $1
-               AND current_token.expires_at > now()
-               AND current_token.session_id IS NOT NULL
-               AND sessions.refresh_expires_at > now()
-             ORDER BY sessions.id = current_token.session_id DESC,
-                      sessions.created_at DESC,
-                      sessions.id",
-        )
-        .bind(access_hash)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(internal)?;
-        if sessions.is_empty() {
-            return Err(AuthError::InvalidCredentials);
-        }
-        Ok(sessions.into_iter().map(|(session_id, created_at, expires_at, current)| AccountSession { session_id, created_at, expires_at, current }).collect())
-    }
-
-    pub async fn revoke_session(&self, access_token: &str, session_id: &str) -> Result<SessionRevocation, AuthError> {
-        if !valid_urlsafe_secret(access_token, TOKEN_LEN) {
-            return Err(AuthError::InvalidCredentials);
-        }
-        let access_hash = crypto::sha256_hex(access_token.as_bytes());
-        let mut transaction = self.pool.begin().await.map_err(internal)?;
-        let current: Option<(String, String)> = sqlx::query_as(
-            "SELECT user_id, session_id
-             FROM auth_token
-             WHERE token_hash = $1
-               AND expires_at > now()
-               AND session_id IS NOT NULL
-             FOR UPDATE",
-        )
-        .bind(access_hash)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(internal)?;
-        let Some((user_id, current_session_id)) = current else {
-            return Err(AuthError::InvalidCredentials);
-        };
-        let deleted = sqlx::query("DELETE FROM auth_session WHERE id = $1 AND user_id = $2").bind(session_id).bind(&user_id).execute(&mut *transaction).await.map_err(internal)?.rows_affected() == 1;
-        transaction.commit().await.map_err(internal)?;
-        if deleted {
-            self.identity_cache.invalidate_session(session_id);
-        }
-        Ok(SessionRevocation { revoked: deleted, signed_out: deleted && session_id == current_session_id })
-    }
-
-    pub async fn revoke_other_sessions(&self, access_token: &str) -> Result<u64, AuthError> {
-        if !valid_urlsafe_secret(access_token, TOKEN_LEN) {
-            return Err(AuthError::InvalidCredentials);
-        }
-        let access_hash = crypto::sha256_hex(access_token.as_bytes());
-        let mut transaction = self.pool.begin().await.map_err(internal)?;
-        let current: Option<(String, String)> = sqlx::query_as(
-            "SELECT user_id, session_id
-             FROM auth_token
-             WHERE token_hash = $1
-               AND expires_at > now()
-               AND session_id IS NOT NULL
-             FOR UPDATE",
-        )
-        .bind(access_hash)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(internal)?;
-        let Some((user_id, current_session_id)) = current else {
-            return Err(AuthError::InvalidCredentials);
-        };
-        let revoked = sqlx::query("DELETE FROM auth_session WHERE user_id = $1 AND id <> $2").bind(&user_id).bind(&current_session_id).execute(&mut *transaction).await.map_err(internal)?.rows_affected();
-        transaction.commit().await.map_err(internal)?;
-        if revoked != 0 {
-            self.identity_cache.invalidate_other_sessions(&user_id, &current_session_id);
-        }
-        Ok(revoked)
     }
 
     pub async fn ensure_configured_user(&self, email: &str, password: &str) -> Result<AccountIdentity, AuthError> {

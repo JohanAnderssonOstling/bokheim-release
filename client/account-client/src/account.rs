@@ -1,56 +1,10 @@
 use crate::http::{authenticated_request, decode_response, with_body};
-use crate::session::{AuthError, Session, validate_email, validate_identity};
-use account_contract::{
-    AccountEntitlementsResponse, AccountSnapshotResponse, BookStorageUsage, DeleteLibraryResponse, LibraryDefinition, LibraryId, MAX_ACCOUNT_STORAGE_BOOKS,
-    AccountIdentity, OtherSessionsRevocationResponse, SessionRevocation, SessionSummary,
-};
+use crate::session::{AuthError, Session};
+use account_contract::{AccountSnapshotResponse, DeleteLibraryResponse, LibraryDefinition, LibraryId};
 use reqwest::Method;
-
-pub async fn current_account(session: &Session) -> Result<AccountIdentity, AuthError> {
-    let account: AccountIdentity = decode_response(authenticated_request(session, Method::GET, "api/auth/me")?).await?;
-    validate_identity(&account.user_id, "user id")?;
-    validate_email(&account.email)?;
-    if account.user_id != session.user_id() || account.email != session.email() {
-        return Err(AuthError::InvalidData("session identity does not match the identity authority".to_owned()));
-    }
-    Ok(account)
-}
 
 pub async fn account_snapshot(session: &Session) -> Result<AccountSnapshotResponse, AuthError> {
     decode_response(authenticated_request(session, Method::GET, "api/account/snapshot")?).await
-}
-
-/// Older servers may not expose billing yet. Missing data is not proof of a
-/// free account; callers should keep using the existing storage snapshot.
-pub async fn account_entitlements(session: &Session) -> Result<Option<AccountEntitlementsResponse>, AuthError> {
-    match decode_response(authenticated_request(session, Method::GET, "api/account/entitlements")?).await {
-        Ok(entitlements) => Ok(Some(entitlements)),
-        Err(error) if error.is_not_found() => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-pub async fn book_storage_usage(session: &Session) -> Result<Vec<BookStorageUsage>, AuthError> {
-    let books: Vec<BookStorageUsage> = decode_response(authenticated_request(session, Method::GET, "api/account/storage/books")?).await?;
-    let mut seen = std::collections::HashSet::new();
-    if books.len() > MAX_ACCOUNT_STORAGE_BOOKS || books.iter().any(|book| !seen.insert(book.book_id)) {
-        return Err(AuthError::InvalidData("invalid account book storage response".into()));
-    }
-    Ok(books)
-}
-
-pub async fn list_account_sessions(session: &Session) -> Result<Vec<SessionSummary>, AuthError> {
-    decode_response(authenticated_request(session, Method::GET, "api/auth/sessions")?).await
-}
-
-pub async fn revoke_account_session(session: &Session, session_id: &str) -> Result<SessionRevocation, AuthError> {
-    validate_identity(session_id, "session id")?;
-    let endpoint = format!("api/auth/sessions/{}", urlencoding::encode(session_id));
-    decode_response(authenticated_request(session, Method::DELETE, &endpoint)?).await
-}
-
-pub async fn revoke_other_account_sessions(session: &Session) -> Result<OtherSessionsRevocationResponse, AuthError> {
-    decode_response(authenticated_request(session, Method::DELETE, "api/auth/sessions")?).await
 }
 
 pub async fn create_library(session: &Session, library_id: LibraryId, library_name: String) -> Result<LibraryDefinition, AuthError> {
@@ -77,7 +31,7 @@ mod tests {
     use axum::extract::Path;
     use axum::http::{HeaderMap, StatusCode, header};
     use axum::response::IntoResponse;
-    use axum::routing::{delete, get, post};
+    use axum::routing::{delete, post};
 
     const TEST_TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const LIBRARY_ID: &str = "00000000-0000-4000-8000-000000000001";
@@ -85,40 +39,6 @@ mod tests {
     fn check_auth(headers: &HeaderMap) {
         assert_eq!(headers.get(header::AUTHORIZATION).unwrap(), format!("Bearer {TEST_TOKEN}").as_str());
         assert_eq!(headers.get(header::ACCEPT).unwrap(), wire::MEDIA_TYPE);
-    }
-
-    #[tokio::test]
-    async fn account_book_storage_preserves_auth_and_server_prefix_and_rejects_duplicate_books() {
-        use account_contract::BookStorageUsage;
-        use content_address::BookId;
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
-
-        let duplicate = Arc::new(AtomicBool::new(false));
-        let mode = duplicate.clone();
-        let expected = vec![BookStorageUsage { book_id: BookId::from_bytes([1; 32]), used_bytes: 1234 }];
-        let response = expected.clone();
-        let app = Router::new().route(
-            "/prefix/api/account/storage/books",
-            get(move |headers: HeaderMap| {
-                check_auth(&headers);
-                let mut books = response.clone();
-                if mode.load(Ordering::SeqCst) {
-                    books.push(books[0].clone());
-                }
-                async move { wire::encode(&books).unwrap() }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = Url::parse(&format!("http://{}/prefix/", listener.local_addr().unwrap())).unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let session = Session::try_new(origin, "user-1".into(), "reader@example.com".into(), TEST_TOKEN.into(), i64::MAX - 1, "r".repeat(43), i64::MAX).unwrap();
-        assert_eq!(book_storage_usage(&session).await.unwrap(), expected);
-        duplicate.store(true, Ordering::SeqCst);
-        assert!(matches!(book_storage_usage(&session).await, Err(AuthError::InvalidData(_))));
-        server.abort();
     }
 
     async fn write_library(method: Method, headers: HeaderMap, body: Bytes) -> Vec<u8> {

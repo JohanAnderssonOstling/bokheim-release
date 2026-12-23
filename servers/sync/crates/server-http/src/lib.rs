@@ -8,13 +8,11 @@ mod notifications;
 mod playback;
 mod state;
 mod sync;
-mod trace;
 
 use axum::{
     extract::{DefaultBodyLimit, State},
     http::{header, Method, StatusCode},
-    middleware,
-    routing::{delete, get, head, post},
+    routing::{delete, get, post},
     Router,
 };
 use server_account::PostgresAccountService;
@@ -132,28 +130,22 @@ pub fn router_with_operational_limits(
     let routes = Router::new()
         .route("/api/live", get(live))
         .route("/api/ready", get(ready))
-        .route("/api/health", get(ready))
         .route("/api/notifications", get(notifications::connect))
         .route("/api/account/snapshot", get(account::get_snapshot))
         .route("/api/account/entitlements", get(account::get_entitlements))
-        .route("/api/account/storage/books", get(account::get_book_storage))
         .route("/api/sync/exchange", post(sync::exchange_events))
         .route("/api/libraries", post(sync::create_library).put(sync::rename_library))
         .route("/api/libraries/:library_id", delete(sync::delete_library))
-        .route("/api/libraries/:library_id/blobs/:hash", head(assets::head_blob).get(assets::get_blob).put(assets::put_blob))
+        .route("/api/libraries/:library_id/blobs/:hash", get(assets::get_blob).put(assets::put_blob))
         .route("/api/libraries/:library_id/blobs/:hash/playback", post(playback::issue))
         .route("/api/playback/:ticket", get(playback::read).head(playback::read).delete(playback::revoke))
         .route("/api/playback/:ticket/tracks/:index", get(playback::read_track).head(playback::read_track))
         .route("/api/libraries/:library_id/blobs/negotiate", post(assets::post_blob_manifest))
-        .route(
-            "/api/libraries/:library_id/thumbnails/:content_hash",
-            head(assets::head_thumbnail).get(assets::get_thumbnail).put(assets::put_thumbnail).delete(assets::delete_thumbnail).layer(DefaultBodyLimit::max(sync_common::MAX_THUMBNAIL_BYTES as usize + 64 * 1024)),
-        )
         .route("/api/libraries/:library_id/thumbnails/presence", post(assets::post_thumbnail_presence))
         .route("/api/libraries/:library_id/thumbnail-batch", post(assets::post_thumbnail_batch).put(assets::put_thumbnail_batch).layer(DefaultBodyLimit::max(sync_common::api::assets::MAX_THUMBNAIL_BATCH_BYTES + 1024 * 1024)))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state);
-    request_limits.apply(account_routes.merge(routes)).layer(middleware::from_fn(trace::trace_request)).layer(browser_cors_layer())
+    request_limits.apply(account_routes.merge(routes)).layer(browser_cors_layer())
 }
 
 /// Browser transport policy for the same bearer-token API used by native
@@ -163,7 +155,7 @@ fn browser_cors_layer() -> CorsLayer {
     CorsLayer::new()
         .allow_origin(Any)
         .allow_methods([Method::GET, Method::HEAD, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS])
-        .allow_headers([header::HeaderName::from_static("x-bokheim-content-hash"), header::HeaderName::from_static("x-bokheim-trace-id"), header::ACCEPT, header::AUTHORIZATION, header::CONTENT_TYPE, header::IF_RANGE, header::RANGE])
+        .allow_headers([header::HeaderName::from_static("x-bokheim-content-hash"), header::ACCEPT, header::AUTHORIZATION, header::CONTENT_TYPE, header::IF_RANGE, header::RANGE])
         .expose_headers([header::HeaderName::from_static("x-bokheim-content-hash"), header::ACCEPT_RANGES, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::CONTENT_TYPE, header::ETAG])
 }
 
@@ -201,7 +193,7 @@ mod tests {
                     .uri("/api/auth/login")
                     .header(header::ORIGIN, "http://localhost:4173")
                     .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
-                    .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "accept,content-type,x-bokheim-trace-id")
+                    .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "accept,content-type,x-bokheim-content-hash")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -214,6 +206,6 @@ mod tests {
         let allowed_headers = response.headers().get(header::ACCESS_CONTROL_ALLOW_HEADERS).unwrap().to_str().unwrap();
         assert!(allowed_headers.contains("accept"));
         assert!(allowed_headers.contains("content-type"));
-        assert!(allowed_headers.contains("x-bokheim-trace-id"));
+        assert!(allowed_headers.contains("x-bokheim-content-hash"));
     }
 }

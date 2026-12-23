@@ -9,10 +9,10 @@ fn cover() -> Vec<u8> {
     bytes.into_inner()
 }
 
-fn check(extension: &str, reader: Cursor<Vec<u8>>) {
-    let versions = generate_thumbnail_with_pdf_renderer(extension, reader, |_| panic!("image cover must not use PDFium")).unwrap().unwrap();
+fn check(format: BookFormat, reader: Cursor<Vec<u8>>) {
+    let versions = generate_thumbnail(format, reader).unwrap().unwrap();
     let decoded = image::load_from_memory(&versions).unwrap().to_rgb8();
-    assert_eq!(decoded.dimensions(), (300, 480));
+    assert_eq!(decoded.dimensions(), (300, 450));
     let pixel = decoded.get_pixel(0, 0).0;
     assert!(pixel[0] < 40 && pixel[1] > 80 && pixel[2] > 160);
 }
@@ -23,7 +23,7 @@ fn fb2_declared_binary_cover_becomes_library_thumbnails() {
         r##"<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink"><description><title-info><book-title>Book</book-title><coverpage><image l:href="#cover"/></coverpage></title-info></description><body><section><p>Text</p></section></body><binary id="cover" content-type="image/png">{}</binary></FictionBook>"##,
         STANDARD.encode(cover())
     );
-    check("fb2", Cursor::new(xml.into_bytes()));
+    check(BookFormat::Fb2, Cursor::new(xml.into_bytes()));
 }
 
 #[test]
@@ -33,5 +33,5 @@ fn cbz_uses_comicinfo_cover_instead_of_first_page() {
         zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
         zip.write_all(&bytes).unwrap();
     }
-    check("cbz", zip.finish().unwrap());
+    check(BookFormat::Cbz, zip.finish().unwrap());
 }

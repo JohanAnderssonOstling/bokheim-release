@@ -18,7 +18,6 @@ pub const fn browse_chip_sort_label(value: BrowseChipSort) -> &'static str {
         BrowseChipSort::TitleDescending => browse_book_sort_label(BrowseBookSort::TitleDescending),
         BrowseChipSort::Size => browse_book_sort_label(BrowseBookSort::Size),
         BrowseChipSort::SizeDescending => browse_book_sort_label(BrowseBookSort::SizeDescending),
-        BrowseChipSort::DefaultOrder => text!(browse::default_order),
     }
 }
 
@@ -33,17 +32,15 @@ pub const fn browse_book_sort_label(value: BrowseBookSort) -> &'static str {
         BrowseBookSort::SizeDescending => text!(browse::largest_first),
         BrowseBookSort::Progress => text!(browse::least_read_first),
         BrowseBookSort::ProgressDescending => text!(browse::most_read_first),
-
-        BrowseBookSort::DefaultOrder => text!(browse::default_order),
     }
 }
 
 /// Built-in shelves have local labels; other locations retain their stored names.
 pub fn browse_location_label(location: BrowseLocation, name: &str) -> &str {
     match location {
-        BrowseLocation::Home(Some(HomeShelf::RecentlyRead)) => text!(browse::recently_read),
-        BrowseLocation::Home(Some(HomeShelf::Finished)) => text!(reader::finished),
-        BrowseLocation::Home(Some(HomeShelf::RecentlyAdded)) => text!(browse::recently_added),
+        BrowseLocation::Home(HomeShelf::RecentlyRead) => text!(browse::recently_read),
+        BrowseLocation::Home(HomeShelf::Finished) => text!(reader::finished),
+        BrowseLocation::Home(HomeShelf::RecentlyAdded) => text!(browse::recently_added),
         _ => name,
     }
 }

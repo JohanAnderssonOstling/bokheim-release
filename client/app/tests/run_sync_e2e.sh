@@ -103,4 +103,3 @@ for _ in $(seq 1 100); do
 done
 curl --fail --silent "http://127.0.0.1:$server_port/api/ready" >/dev/null
 curl --fail --silent "http://127.0.0.1:$server_port/api/live" >/dev/null
-curl --fail --silent "http://127.0.0.1:$server_port/api/health" >/dev/null

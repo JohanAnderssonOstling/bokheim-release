@@ -80,7 +80,6 @@ async fn lookup_enrichments(metadata: &MetadataClient, candidates: Vec<Enrichmen
             }
             for (index, target) in targets.into_iter().enumerate() {
                 if let Some((book_id, source)) = target {
-                    log::warn!("metadata response omitted {book_id}; optional enrichment will retry");
                     answers.push((book_id, source, failed(index.to_string(), "metadata response omitted the book".to_owned())));
                 }
             }

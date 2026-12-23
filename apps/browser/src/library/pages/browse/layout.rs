@@ -18,16 +18,16 @@ use ui_components as components;
 use super::clipboard::FocusedBookClipboard;
 use super::drag_drop::{DragSource, folder_drag_source, folder_drop_target};
 use super::events::{BrowseEvent, BrowseEvents};
-use super::listing::{BrowseItems, BrowseKind, book_id, chip_id, resolve_items, shows_download_mark};
+use super::listing::{BrowseItems, BrowseKind, BrowseSection, book_id, chip_id, resolve_items, shows_download_mark};
 use super::page::BrowseSplitSide;
 use super::section_card::SectionCard;
 use super::selection::BrowseSelection;
 use crate::library::operations::BookCommands;
+use crate::library::widgets::CursorMove;
 use crate::library::widgets::{
     BookCardElement, BookCardInteraction, BookCardPresentation, BookCardView, PaginatorChild, PaginatorContent, PaginatorGroup, PaginatorPosition, PaginatorState, book_card_policy, browse_author_card_policy, browse_container_card_sizing,
     browse_container_item_policy, browse_section_card_policy,
 };
-use crate::library::widgets::CursorMove;
 use crate::{CopyBooks, CutBooks, NavigationKey};
 
 fn download_mark(row: &BrowseRow, events: BrowseEvents, theme: components::BrowserTheme) -> Option<AnyElement> {
@@ -76,9 +76,14 @@ impl BrowseContent {
     pub(super) fn new(
         events: BrowseEvents, kind: BrowseKind, items: Rc<BrowseItems>, commands: BookCommands, selection: Entity<BrowseSelection>, positions: Rc<RefCell<HashMap<BrowseLocation, PaginatorPosition>>>, section: bool, books_only: bool,
     ) -> Rc<Self> {
-        // Queries put direct books after navigation entries; nested snapshots
-        // contain only books for shelves or links for containers.
-        let start = if books_only && !section { items.entries.partition_point(|entry| entry.book().is_none()) } else { 0 };
+        // Keep custom catalogs reachable in the catalog graph's book panel.
+        let catalog_panel = books_only && !section && kind == BrowseKind::Catalog;
+        let items = if catalog_panel {
+            BrowseItems::new(items.entries.iter().filter(|entry| entry.book().is_some() || matches!(entry, BrowseEntry::Link(row) if matches!(row.id, BrowseLocation::RemoteCatalog(_)))).cloned().collect::<Vec<_>>().into(), items.scope)
+        } else {
+            items
+        };
+        let start = if books_only && !section && !catalog_panel { items.entries.partition_point(|entry| entry.book().is_none()) } else { 0 };
         let range = start..items.entries.len();
         let presentation = if section { BookCardPresentation::Section } else { BookCardPresentation::Grid };
         #[cfg(all(feature = "graph", not(feature = "kobo")))]
@@ -94,7 +99,9 @@ impl BrowseContent {
         let cover_text = crate::preferences::current_cover_text(cx);
         let mut groups = Vec::new();
         let mut start = 0;
-        for chunk in self.items.entries[self.range.clone()].chunk_by(|a, b| discriminant(a) == discriminant(b)) {
+        for chunk in self.items.entries[self.range.clone()]
+            .chunk_by(|a, b| discriminant(a) == discriminant(b) && a.row().is_some_and(|row| matches!(row.id, BrowseLocation::RemoteCatalog(_))) == b.row().is_some_and(|row| matches!(row.id, BrowseLocation::RemoteCatalog(_))))
+        {
             let entry = &chunk[0];
             let end = start + chunk.len();
             let policy = match entry {
@@ -102,24 +109,21 @@ impl BrowseContent {
                 BrowseEntry::Book(_) if self.presentation == BookCardPresentation::GraphCover => book_card_policy(CoverText::CoverOnly, false),
                 BrowseEntry::Book(_) => book_card_policy(cover_text, self.presentation == BookCardPresentation::Section),
                 _ if self.presentation == BookCardPresentation::Section => browse_container_item_policy(),
-                BrowseEntry::Link(_) => components::browse_chip_policy(),
-                BrowseEntry::Container(_) => browse_section_card_policy(),
+                BrowseEntry::Link(_) | BrowseEntry::Container(_) => browse_section_card_policy(),
                 BrowseEntry::Shelf(_) => browse_author_card_policy(cover_text),
             };
             groups.push(PaginatorGroup::new(policy, (start..end).map(|index| self.item(index))));
             start = end;
         }
-        let measure = self.clone();
         let measure_height = self.clone();
         let activate = self.clone();
         let retain = self.clone();
         let content = PaginatorContent::new(move |index, state, window, cx| self.render(index, state, window, cx))
-            .with_measure(move |index, window, cx| measure.measure(index, window, cx))
             .with_measure_height(move |index, width, state, window, cx| {
                 let Some(row) = measure_height.entry(index).book().filter(|_| measure_height.presentation == BookCardPresentation::Grid) else {
                     return Poll::Ready(None);
                 };
-                measure_height.book(index, row, cx).0.update(cx, |card, cx| card.measure_height(width, state.owner.clone(), window, cx).map(Some))
+                measure_height.book(index, row, cx).0.update(cx, |card, cx| card.measure_height(width, state.owner.clone(), index, window, cx).map(Some))
             })
             .on_activate(move |index, window, cx| activate.activate(index, window, cx))
             .on_retain(move |range, window, cx| retain.retain(range, window, cx));
@@ -271,33 +275,25 @@ impl BrowseContent {
                 .into_any_element();
         }
         let section = match entry {
-            BrowseEntry::Container(section) | BrowseEntry::Shelf(section) => Some(section),
-            _ => None,
+            BrowseEntry::Container(section) | BrowseEntry::Shelf(section) => section.clone(),
+            _ => BrowseSection { parent: row.clone(), entries: Default::default() },
         };
-        let item = if let Some(section) = section {
-            let transient = state.preview && !self.sections.borrow().contains_key(&index);
-            let card = self
-                .sections
-                .borrow_mut()
-                .entry(index)
-                .or_insert_with(|| cx.new(|cx| SectionCard::new(self.events.clone(), section.clone(), self.kind, self.commands.clone(), self.selection.clone(), self.positions.borrow().get(&row.id).cloned(), cx)))
-                .clone();
-            if transient {
-                self.sections.borrow_mut().remove(&index);
-            }
-            SectionCard::present(card, focused, selected, state.marquee, drag.clone(), state.preview).into_any_element()
-        } else {
-            let label = components::browse_location_label(row.id, &row.name).to_owned();
-            components::browse_chip(format!("browse-chip-{}", row.id), selected, focused, state.marquee, theme)
-                .aria_label(label.clone())
-                .child(components::hierarchy_item_content(self.kind.child_icon(), label, row.path.clone().map(SharedString::from), Some(row.book_count), download_mark(row, self.events.clone(), theme), theme.for_selection(selected)))
-                .debug_selector(|| format!("browse-chip-{}", row.id))
-                .into_any_element()
-        };
+        let catalog = matches!(row.id, BrowseLocation::RemoteCatalog(_)) && matches!(self.items.scope, BrowseLocation::Catalog(_) | BrowseLocation::CatalogAuthor(_));
+        let transient = state.preview && !self.sections.borrow().contains_key(&index);
+        let card = self
+            .sections
+            .borrow_mut()
+            .entry(index)
+            .or_insert_with(|| cx.new(|cx| SectionCard::new(self.events.clone(), section, self.kind, catalog, self.commands.clone(), self.selection.clone(), self.positions.borrow().get(&row.id).cloned(), cx)))
+            .clone();
+        if transient {
+            self.sections.borrow_mut().remove(&index);
+        }
+        let item = SectionCard::present(card, focused, selected, state.marquee, drag, state.preview);
         if state.preview {
             return div().relative().size_full().child(item).into_any_element();
         }
-        self.interactions(components::browse_chip_frame(format!("browse-chip-frame-{}", row.id), item, section.is_some()), row, state, section.is_none().then_some(drag).flatten(), theme).into_any_element()
+        self.interactions(div().id(format!("browse-card-frame-{}", row.id)).relative().size_full().child(item), row, state, None, theme).into_any_element()
     }
 
     fn item(&self, index: usize) -> PaginatorChild {
@@ -314,6 +310,8 @@ impl BrowseContent {
                 item = item.with_hit_bounds(Rc::default());
             } else if let BrowseEntry::Container(section) = entry {
                 item = item.with_sizing(browse_container_card_sizing(section.entries.len())).with_own_cell();
+            } else if let BrowseEntry::Link(_) = entry {
+                item = item.with_sizing(browse_container_card_sizing(0)).with_own_cell();
             } else if let BrowseEntry::Shelf(_) = entry {
                 item = item.with_own_cell();
             }
@@ -328,16 +326,6 @@ impl BrowseContent {
             (None, Some(row)) => self.render_navigation(index, row, state, cx),
             (None, None) => div().into_any_element(),
         }
-    }
-
-    fn measure(&self, index: usize, window: &mut Window, cx: &mut App) -> Pixels {
-        if self.presentation == BookCardPresentation::Section {
-            return Pixels::ZERO;
-        }
-        self.entry(index).row().map_or(Pixels::ZERO, |row| {
-            components::HierarchyItemWidth { icon: self.kind.child_icon(), label: components::browse_location_label(row.id, &row.name).to_owned().into(), count: Some(row.book_count), show_download: shows_download_mark(row) }
-                .measure(window, cx)
-        })
     }
 
     fn activate(&self, index: usize, window: &mut Window, cx: &mut App) {

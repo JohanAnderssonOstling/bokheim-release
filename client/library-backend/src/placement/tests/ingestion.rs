@@ -8,7 +8,7 @@ use crate::database::LibraryDatabase;
 use crate::ingestion::reader_import::test_importer;
 use client_platform_runtime::executor::BoxedBackendFuture;
 use content_address::BookId;
-use cpu_contract::{BookTask, BoxedCpuReader, CpuError, CpuHost, CpuRequest, CpuResponse, ThumbnailBytes};
+use cpu_contract::{BookTask, BoxedCpuReader, CpuHost, CpuRequest, CpuResponse};
 use library_database::ScanSnapshot;
 use library_files::AssetStore;
 use library_model::ROOT_DIR_ID;
@@ -30,10 +30,6 @@ impl CpuHost for InspectHost {
 
     fn request(&self, _: CpuRequest) -> BoxedBackendFuture<'_, Result<CpuResponse, cpu_contract::CpuError>> {
         Box::pin(async { panic!("unexpected request") })
-    }
-
-    fn generate_thumbnail(&self, _: String, _: BoxedCpuReader) -> BoxedBackendFuture<'_, Result<Option<ThumbnailBytes>, CpuError>> {
-        Box::pin(async { panic!("unexpected thumbnail") })
     }
 }
 

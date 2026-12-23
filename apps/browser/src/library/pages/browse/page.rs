@@ -24,8 +24,9 @@ use ui_components as components;
 
 use super::browser_actions::BrowserActions;
 use super::cards::PagedCards;
+use super::catalog_sources::CatalogSources;
 use super::clipboard::{BookClipboard, FocusedBookClipboard};
-use super::controls::{BrowseControls, BrowseOptions, BrowseOptionsEvent, browse_language_control, browse_options_control};
+use super::controls::{browse_language_control, browse_options_control};
 use super::drag_drop::{FolderDrop, folder_drop_target, import_drop_target};
 use super::events::{BrowseEvent, BrowseEvents};
 use super::folder_actions::{FolderActions, FolderTargets, FoldersMoved};
@@ -83,6 +84,7 @@ pub(crate) struct BrowsePage {
     /// Folder commands and the shared copy picker on All books.
     folder_actions: Option<Entity<FolderActions>>,
     browser_actions: Option<Entity<BrowserActions>>,
+    catalog_sources: Option<Entity<CatalogSources>>,
     /// The book page shown over the location, and its close requests.
     focus: FocusHandle,
     restore_focus: bool,
@@ -104,6 +106,7 @@ impl BrowsePage {
         });
         let listing = BrowseListing::new(ui.clone(), kind, book_events);
         let navigator = cx.new(|cx| BrowseNavigator::new(ui.clone(), kind, listing, cx));
+        let catalog_sources = (kind == BrowseKind::Catalog).then(|| cx.new(|cx| CatalogSources::new(navigator.clone(), cx)));
         let selection = cx.new(|_| BrowseSelection::default());
         let page = cx.weak_entity();
         let browse_events: BrowseEvents = Rc::new(move |event, window, cx| {
@@ -121,6 +124,8 @@ impl BrowsePage {
             cx.subscribe(&navigator, |page, navigator, loaded: &Loaded, cx| {
                 let items = navigator.read(cx).listing.items.clone();
                 page.selection.update(cx, |selection, cx| selection.listing_changed(&items, loaded.left.is_some() || !loaded.refresh, cx));
+                // A move can swap the graph and the listing, such as the catalog's grouping switch.
+                page.restore_focus |= loaded.left.is_some();
                 if log::log_enabled!(target: "browse_profile", log::Level::Debug)
                     && let Some(previous) = page.profile_render_pending.replace(Stage::deferred("listing installation to rendered frame"))
                 {
@@ -136,8 +141,14 @@ impl BrowsePage {
             subscriptions.push(cx.observe(graph, |_, _, cx| cx.notify()));
             subscriptions.push(cx.subscribe(graph, |page, _, tap: &GraphTap, cx| match tap {
                 GraphTap::Select(path) => page.open_path(path.clone(), cx),
-                GraphTap::Open => page.set_view(current_book_list_view(cx).into(), cx),
+                GraphTap::Open => page.set_view(if page.navigator.read(cx).kind == BrowseKind::Catalog { BrowseView::Cards } else { current_book_list_view(cx).into() }, cx),
             }));
+        }
+        if let Some(sources) = &catalog_sources {
+            subscriptions.push(cx.observe(sources, |_, _, cx| cx.notify()));
+        }
+        if let Some(actions) = &browser_actions {
+            subscriptions.push(cx.observe(actions, |_, _, cx| cx.notify()));
         }
         if let Some(actions) = &folder_actions {
             subscriptions.push(cx.subscribe(actions, |page, _, moved: &FoldersMoved, cx| {
@@ -159,6 +170,7 @@ impl BrowsePage {
             books_panel: BooksPanel::new(cx),
             folder_actions,
             browser_actions,
+            catalog_sources,
             focus,
             restore_focus: false,
             search: SearchField::default(),
@@ -170,7 +182,7 @@ impl BrowsePage {
     /// The graph, while it is the view shown.
     #[cfg(all(feature = "graph", not(feature = "kobo")))]
     fn shown_graph(&self, cx: &App) -> Option<&Entity<BrowseGraph>> {
-        self.graph.as_ref().filter(|_| current_graph_view(cx) && !self.navigator.read(cx).options.by_author)
+        self.graph.as_ref().filter(|_| current_graph_view(cx) && !self.navigator.read(cx).is_remote() && !self.navigator.read(cx).options.by_author)
     }
 
     fn is_graph_view(&self, cx: &App) -> bool {
@@ -186,12 +198,12 @@ impl BrowsePage {
     }
 
     fn view(&self, cx: &App) -> BrowseView {
-        if self.navigator.read(cx).kind == BrowseKind::Author {
-            return BrowseView::Cards;
-        }
         #[cfg(all(feature = "graph", not(feature = "kobo")))]
         if self.is_graph_view(cx) {
             return BrowseView::Graph;
+        }
+        if matches!(self.navigator.read(cx).kind, BrowseKind::Author | BrowseKind::Catalog) {
+            return BrowseView::Cards;
         }
         current_book_list_view(cx).into()
     }
@@ -297,19 +309,6 @@ impl BrowsePage {
         self.clear_selection(cx);
     }
 
-    pub(super) fn select_option(&mut self, event: BrowseOptionsEvent, cx: &mut Context<Self>) {
-        let graph_was_open = self.is_graph_view(cx);
-        self.navigator.update(cx, |navigator, cx| navigator.select_option(event, cx));
-        if graph_was_open != self.is_graph_view(cx) {
-            self.restore_focus = true;
-        }
-    }
-
-    pub(super) fn options_state<'a>(&self, cx: &'a App) -> (&'a BrowseControls, &'a BrowseOptions) {
-        let navigator = self.navigator.read(cx);
-        (&navigator.listing.controls, &navigator.options)
-    }
-
     /// Hides the search box and hands the keyboard back to the listing.
     fn close_search(&mut self, cx: &mut Context<Self>) {
         self.search.open = false;
@@ -333,7 +332,13 @@ impl BrowsePage {
     }
 
     fn search_placeholder(&self, cx: &App) -> &'static str {
-        if self.is_graph_view(cx) { text!(browse::filter_graph) } else { text!(common::search) }
+        if self.navigator.read(cx).kind == BrowseKind::Collection {
+            text!(browse::search_series)
+        } else if self.is_graph_view(cx) {
+            text!(browse::filter_graph)
+        } else {
+            text!(common::search)
+        }
     }
 
     /// Leaves the current location for the one above it. Already at the root
@@ -391,10 +396,7 @@ impl BrowsePage {
 
     fn open_child(&mut self, child_id: BrowseLocation, window: &mut Window, cx: &mut Context<Self>) {
         let navigator = self.navigator.read(cx);
-        let Some(path) = navigator.child_path(child_id) else {
-            log::warn!("ignored missing {} child {child_id}", navigator.kind.list_prefix());
-            return;
-        };
+        let Some(path) = navigator.child_path(child_id) else { return };
         // Opening a match leaves the search: what it found is now the page.
         if !navigator.options.search.is_empty() {
             self.navigator.update(cx, |navigator, _| navigator.options.search.clear());
@@ -413,25 +415,34 @@ impl BrowsePage {
         {
             actions.update(cx, |actions, cx| actions.cancel_move_selection(cx));
         }
-        self.navigator.update(cx, |navigator, cx| navigator.open_path(path, cx));
+        self.navigator.update(cx, |navigator, cx| {
+            if path.is_empty() && navigator.is_remote() {
+                navigator.open_catalog(path, cx);
+            } else {
+                navigator.open_path(path, cx);
+            }
+        });
     }
 
     fn set_view(&mut self, view: BrowseView, cx: &mut Context<Self>) {
-        if self.navigator.read(cx).kind == BrowseKind::Author {
+        let kind = self.navigator.read(cx).kind;
+        if kind == BrowseKind::Author {
             return;
         }
         #[cfg(all(feature = "graph", not(feature = "kobo")))]
-        if view == BrowseView::Graph && (self.graph.is_none() || self.navigator.read(cx).options.by_author) {
+        if view == BrowseView::Graph && (self.graph.is_none() || self.navigator.read(cx).is_remote() || self.navigator.read(cx).options.by_author) {
             return;
         }
         let previous = (current_book_list_view(cx), current_graph_view(cx));
         #[cfg(all(feature = "graph", not(feature = "kobo")))]
         save_graph_view(view == BrowseView::Graph, cx);
-        match view {
-            BrowseView::Cards => save_book_list_view(BookListView::Cards, cx),
-            BrowseView::Table => save_book_list_view(BookListView::Table, cx),
-            #[cfg(all(feature = "graph", not(feature = "kobo")))]
-            BrowseView::Graph => {}
+        if kind != BrowseKind::Catalog {
+            match view {
+                BrowseView::Cards => save_book_list_view(BookListView::Cards, cx),
+                BrowseView::Table => save_book_list_view(BookListView::Table, cx),
+                #[cfg(all(feature = "graph", not(feature = "kobo")))]
+                BrowseView::Graph => {}
+            }
         }
         // A changed preference invokes the observer; choosing the current view
         // still dismisses its menu and restores focus.
@@ -511,6 +522,11 @@ impl BrowsePage {
         }
     }
 
+    fn catalog_root(&self, cx: &App) -> bool {
+        let navigator = self.navigator.read(cx);
+        navigator.kind == BrowseKind::Catalog && navigator.destination.path.is_empty()
+    }
+
     fn trash_button(&self, cx: &App) -> Option<AnyElement> {
         (self.navigator.read(cx).kind == BrowseKind::Folder).then(|| {
             components::icon_button("open-browse-trash", text!(browse::trash), components::navigation_icon(components::NavigationIcon::Trash2))
@@ -520,21 +536,27 @@ impl BrowsePage {
         })
     }
 
-    fn render_view_switch(&self, collapsed: bool, window: &Window, cx: &Context<Self>) -> AnyElement {
+    fn render_view_switch(&self, collapsed: bool, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let current = self.view(cx);
-        let choices = vec![(BrowseView::Cards, "browse-view-cards", text!(browse::cards_view), "icons/layout-dashboard.svg"), (BrowseView::Table, "browse-view-table", text!(browse::table_view), "icons/table.svg")];
+        let mut choices = vec![(BrowseView::Cards, "browse-view-cards", text!(browse::cards_view), "icons/layout-dashboard.svg")];
+        if self.navigator.read(cx).kind != BrowseKind::Catalog {
+            choices.push((BrowseView::Table, "browse-view-table", text!(browse::table_view), "icons/table.svg"));
+        }
         #[cfg(all(feature = "graph", not(feature = "kobo")))]
         let choices = {
             let mut choices = choices;
-            if self.graph.is_some() && !self.navigator.read(cx).options.by_author {
+            if self.graph.is_some() && !self.navigator.read(cx).is_remote() && !self.navigator.read(cx).options.by_author {
                 choices.push((BrowseView::Graph, "browse-view-graph", text!(browse::graph_view), "icons/network.svg"));
             }
             choices
         };
-        if collapsed {
+        if choices.len() == 1 {
+            return None;
+        }
+        let switch = if collapsed {
             let (_, _, label, icon) = choices.iter().find(|(view, ..)| *view == current).unwrap_or(&choices[0]);
             let page = cx.entity();
-            return components::icon_button("browse-view-menu", *label, Icon::empty().path(*icon))
+            components::icon_button("browse-view-menu", *label, Icon::empty().path(*icon))
                 .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, window, _| {
                     let mut menu = menu.touch_friendly(components::touch_ui() || cfg!(feature = "kobo"));
                     for &(view, _, label, _) in &choices {
@@ -542,15 +564,17 @@ impl BrowsePage {
                     }
                     menu
                 })
-                .into_any_element();
-        }
-        components::browser_topbar_right(window)
-            .children(
-                choices
-                    .into_iter()
-                    .map(|(view, id, label, icon)| components::icon_button(id, label, Icon::empty().path(icon)).selected(current == view).aria_label(label).on_click(cx.listener(move |page, _, _, cx| page.set_view(view, cx)))),
-            )
-            .into_any_element()
+                .into_any_element()
+        } else {
+            components::browser_topbar_right(window)
+                .children(
+                    choices
+                        .into_iter()
+                        .map(|(view, id, label, icon)| components::icon_button(id, label, Icon::empty().path(icon)).selected(current == view).aria_label(label).on_click(cx.listener(move |page, _, _, cx| page.set_view(view, cx)))),
+                )
+                .into_any_element()
+        };
+        Some(switch)
     }
 
     fn open_item_menu(&mut self, item: BrowseItem, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -566,10 +590,12 @@ impl BrowsePage {
         let graph_shown = self.is_graph_view(cx);
         let compact = components::WindowWidthClass::for_window(window).is_compact();
         let compact_graph = graph_shown && compact;
-        let search_field = self.search.cached().filter(|_| self.search.open).map(components::browser_search_control);
+        let search_field = self.search.cached().filter(|_| self.search.open && !self.navigator.read(cx).is_remote()).map(components::browser_search_control);
         let search_open = search_field.is_some();
         let search_button_label = if search_open {
             text!(browse::hide_search)
+        } else if self.navigator.read(cx).kind == BrowseKind::Collection {
+            text!(browse::search_series)
         } else if graph_shown {
             text!(common::search)
         } else {
@@ -581,18 +607,20 @@ impl BrowsePage {
         let (browse_controls, options, folder, all_books) = (&navigator.listing.controls, &navigator.options, navigator.destination.location.folder(), navigator.kind == BrowseKind::Books);
         let collapsed_views = compact || components::touch_ui() || cfg!(feature = "kobo");
         let menu_anchor = gpui::Anchor::TopRight;
-        let controls = components::browser_topbar_right(window)
-            .when(navigator.kind != BrowseKind::Author, |controls| controls.child(self.render_view_switch(collapsed_views, window, cx)))
-            .child(components::icon_button("toggle-browse-search", search_button_label, IconName::Search).selected(search_open || !options.search.is_empty()).on_click(cx.listener(|page, _, window, cx| page.toggle_search(window, cx))));
+        let controls = components::browser_topbar_right(window).when(navigator.kind != BrowseKind::Author, |controls| controls.children(self.render_view_switch(collapsed_views, window, cx))).when(!navigator.is_remote(), |controls| {
+            controls
+                .child(components::icon_button("toggle-browse-search", search_button_label, IconName::Search).selected(search_open || !options.search.is_empty()).on_click(cx.listener(|page, _, window, cx| page.toggle_search(window, cx))))
+        });
         #[cfg(all(feature = "graph", not(feature = "kobo")))]
         let controls = controls.children(graph_expansion_controls);
         let controls = controls
+            .when(self.catalog_root(cx), |controls| controls.children(self.catalog_sources.as_ref().map(|sources| CatalogSources::add_button(sources, window))))
             .when(!compact_graph, |controls| controls.children(self.folder_actions.as_ref().zip(folder).map(|(actions, parent)| FolderActions::render_trigger(actions.clone(), parent, true, menu_anchor, self.ui.files_busy()))))
             .when(all_books, |controls| controls.children(self.folder_actions.clone().map(|actions| FolderActions::render_trigger(actions, ROOT_DIR_ID, false, menu_anchor, self.ui.files_busy()))))
             .children(self.browser_actions.as_ref().and_then(|actions| BrowserActions::render_browser_trigger(actions, window, cx)))
             .children(self.trash_button(cx))
-            .children(browse_language_control(cx.entity(), browse_controls, options, compact, menu_anchor))
-            .child(browse_options_control(cx.entity(), options, self.listing_is_table(cx), compact, menu_anchor));
+            .children(browse_language_control(self.navigator.clone(), browse_controls, options, compact, menu_anchor))
+            .when(!navigator.is_remote(), |controls| controls.child(browse_options_control(self.navigator.clone(), options, self.listing_is_table(cx), compact, menu_anchor)));
         let heading = (!graph_shown).then(|| self.navigation_heading(window, cx));
         components::browser_header(heading, controls, search_field, theme).into_any_element()
     }
@@ -620,7 +648,7 @@ impl BrowsePage {
 
     /// The graph's book panel always shows covers.
     pub(super) fn listing_is_table(&self, cx: &App) -> bool {
-        self.navigator.read(cx).kind != BrowseKind::Author && current_book_list_view(cx) == BookListView::Table && !self.is_graph_view(cx)
+        !matches!(self.navigator.read(cx).kind, BrowseKind::Author | BrowseKind::Catalog) && current_book_list_view(cx) == BookListView::Table && !self.is_graph_view(cx)
     }
 
     fn render_listing(&mut self, books_only: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -637,7 +665,9 @@ impl BrowsePage {
     fn render_listing_view<V: BrowseInput>(&self, view: Entity<V>, cx: &mut Context<Self>) -> AnyElement {
         let keyboard = view.clone();
         let menu = view.clone();
-        gpui::div().size_full().key_context("NavigationKeys")
+        gpui::div()
+            .size_full()
+            .key_context("NavigationKeys")
             // The table already registers this handle on its own root.
             .when(!self.listing_is_table(cx), |listing| listing.track_focus(&self.focus))
             .on_mouse_down(
@@ -688,10 +718,8 @@ impl BrowsePage {
         let updates = self.ui.updates().read(cx);
         let scanning_empty_library = empty && updates.scanning();
         let waiting_for_library = empty && updates.loading();
-        // Only the states that are genuinely a wait: a library still opening,
-        // and a scan that has not yet found anything. Neither is a browse
-        // request, and there is nothing painted underneath either to keep.
-        let show_loading = (scanning_empty_library || waiting_for_library) && navigator.error().is_none();
+        // Keep loaded catalog cards visible while another batch arrives.
+        let show_loading = (scanning_empty_library || waiting_for_library || (navigator.is_remote() && navigator.is_loading() && (empty || !navigator.loading_more_catalog()))) && navigator.error().is_none();
         let loading_label = if scanning_empty_library { text!(browse::scanning_library) } else { text!(common::loading) };
         let error = navigator.error().cloned();
         let mut body = components::full_size_column().relative();
@@ -713,7 +741,8 @@ impl BrowsePage {
                 body.child(overlay)
             })
             .into_any_element();
-        with_retry_banner(body, error, "retry-section", cx.listener(|page, _, _, cx| page.reload(cx)))
+        let body = with_retry_banner(body, error, "retry-section", cx.listener(|page, _, _, cx| page.reload(cx)));
+        body
     }
 
     fn render_shell(&self, topbar: Option<AnyElement>, body: AnyElement, cx: &mut Context<Self>) -> gpui::Div {
@@ -818,15 +847,22 @@ impl BrowsePage {
             [item] => item.child(),
             _ => None,
         };
+        let remove_catalog = self.catalog_sources.as_ref().and_then(|sources| {
+            let feed = sources.read(cx).feeds.iter().find(|feed| single_chip.is_some_and(|row| row.id == BrowseLocation::RemoteCatalog(feed.key)))?.clone();
+            Some(components::menu_item("Remove catalog", window.listener_for(sources, move |sources, _, window, cx| sources.remove(feed.clone(), window, cx))))
+        });
         let split_target = single_chip.filter(|_| crate::split_panes_available(window)).map(|chip| chip.id);
         let source = self.navigator.read(cx).destination.location.folder();
         let actions = selection_actions(self.navigator.read(cx), self.folder_actions.clone(), source, &items, cx).into_iter().filter(|action| !action.is_disabled()).collect::<Vec<_>>();
-        if actions.is_empty() && split_target.is_none() {
+        if actions.is_empty() && split_target.is_none() && remove_catalog.is_none() {
             self.dismiss_menu(cx);
             return;
         }
         let page = cx.weak_entity();
         self.show_menu(position, window, cx, move |mut menu| {
+            if let Some(remove) = remove_catalog {
+                menu = menu.item(remove);
+            }
             for action in actions.iter().filter(|action| action.kind == SelectionActionKind::OpenWindow) {
                 menu = action.menu_item(menu);
             }
@@ -863,7 +899,9 @@ impl BrowsePage {
         self.restore_focus = false;
         let menu = self.ui.context_menu();
         self.ui.cancel_menu_request(cx);
-        window.defer(cx, move |window, cx| { let _ = menu.update(cx, |menu, cx| menu.show(position, window, cx, items)); });
+        window.defer(cx, move |window, cx| {
+            let _ = menu.update(cx, |menu, cx| menu.show(position, window, cx, items));
+        });
     }
 
     /// Opens the folder's own commands where the listing has no item — the

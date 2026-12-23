@@ -11,7 +11,7 @@ use app_preferences::{
     ReaderPreferencePatch, WORD_SPACING_MAX_PERCENT, WORD_SPACING_MIN_PERCENT, WORD_SPACING_STEP_PERCENT,
 };
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Div, Window, div, font, rems};
+use gpui::{AnyElement, App, Context, Div, Window, div, font, px, rems};
 use ui_components as components;
 use ui_components::{ReadingRulerState, SettingsControlWidth};
 use ui_text::text;
@@ -86,12 +86,11 @@ impl ReaderView {
             cx,
         );
         let line_length = choice_row("reader-line-length", text!(reader::line_length), &LINE_LENGTHS, (current.synchronized.min_line_width_ch(), current.synchronized.max_line_width_ch()), theme, set_line_width_range);
-        let typography = components::settings_section(theme)
+        let typography = components::settings_fieldset(text!(reader::font), theme)
+            .child(self.typeface_row(current.synchronized.font_family(), theme, cx))
+            .children(self.cjk_typeface_row(theme, cx))
             .child(components::settings_columns([
-                components::column(components::SPACE_SM).min_w_0().child(self.typeface_row(current.synchronized.font_family(), theme, cx)).children(self.cjk_typeface_row(theme, cx)),
-                choice_row("reader-alignment", text!(reader::alignment), &ALIGNMENTS, current.synchronized.text_alignment(), theme, |alignment, cx| ReaderSettings::apply(cx, ReaderPreferencePatch::TextAlignment(alignment))),
-            ]))
-            .child(components::settings_columns([
+                font_size,
                 components::settings_choice_field(
                     "reader-font-weight",
                     text!(reader::font_weight),
@@ -99,6 +98,11 @@ impl ReaderView {
                     |weight, _, cx| ReaderSettings::apply(cx, ReaderPreferencePatch::FontWeight(weight)),
                     theme,
                 ),
+            ]));
+        let composition = components::settings_fieldset(text!(reader::text_layout), theme)
+            .child(choice_row("reader-alignment", text!(reader::alignment), &ALIGNMENTS, current.synchronized.text_alignment(), theme, |alignment, cx| ReaderSettings::apply(cx, ReaderPreferencePatch::TextAlignment(alignment))))
+            .child(line_length)
+            .child(components::settings_columns([
                 components::settings_choice_field(
                     "reader-hyphenation",
                     text!(reader::hyphenation),
@@ -106,10 +110,9 @@ impl ReaderView {
                     |mode, _, cx| ReaderSettings::apply(cx, ReaderPreferencePatch::Hyphenation(mode)),
                     theme,
                 ),
-            ]))
-            .child(components::settings_columns([font_size, WORD_SPACING.field(text!(reader::word_spacing), ["reader-word-spacing-decrease", "reader-word-spacing-increase"], [None, None], theme, cx), line_length]));
-        let spacing = spacing_override_settings(theme, cx).into_iter().chain([first_line_indent_settings(theme, cx)]);
-        let margins = settings_controls::spacing_rows(
+                first_line_indent_settings(theme, cx),
+            ]));
+        let [side_margins, vertical_margins, column_gap] = settings_controls::spacing_rows(
             [
                 SpacingSetting { label: text!(reader::side_margins), ids: ["reader-side-margins-decrease", "reader-side-margins-increase"], read: |p| p.synchronized.horizontal_margin_px(), patch: ReaderPreferencePatch::HorizontalMarginPx },
                 SpacingSetting {
@@ -125,7 +128,18 @@ impl ReaderView {
         );
         settings_controls::body(window, theme, cx)
             .child(typography)
-            .child(components::settings_section(theme).child(components::settings_columns(spacing.chain(margins))))
+            .child(composition)
+            .child(
+                components::settings_fieldset(text!(reader::spacing_and_margins), theme)
+                    .child(
+                        div().w_full().min_w_0().grid().grid_cols(2).gap(px(components::SPACE_MD))
+                            .children(spacing_override_settings(theme, cx))
+                            .child(WORD_SPACING.field(text!(reader::word_spacing), ["reader-word-spacing-decrease", "reader-word-spacing-increase"], [None, None], theme, cx))
+                            .child(column_gap)
+                            .child(side_margins)
+                            .child(vertical_margins),
+                    ),
+            )
             .child(reading_ruler::render(
                 ReadingRulerState { current: current.reading_ruler, lines: current.reading_ruler_lines },
                 |preferences| (&mut preferences.reading_ruler, &mut preferences.reading_ruler_last_style, &mut preferences.reading_ruler_lines),
@@ -137,7 +151,9 @@ impl ReaderView {
 
     /// Main typeface choices keep their sample beside the label.
     pub(crate) fn typeface_row(&self, current: ReaderFontFamily, theme: components::BrowserTheme, cx: &mut Context<Self>) -> gpui::Div {
-        let custom = ReaderSettings::preferences(cx).custom_fonts_enabled;
+        let preferences = ReaderSettings::preferences(cx);
+        let custom = preferences.custom_fonts_enabled;
+        let custom_label = preferences.system_font_family.clone().unwrap_or_else(|| text!(common::custom).into());
         let mut buttons: Vec<_> = TYPEFACES
             .iter()
             .enumerate()
@@ -154,14 +170,12 @@ impl ReaderView {
             })
             .collect();
         if SYSTEM_FONT_PICKER {
-            buttons.push(components::settings_choice_button("reader-custom-fonts", text!(common::custom), None, custom, theme).on_click(cx.listener(|this, _, window, cx| {
-                ReaderSettings::update(cx, |preferences| preferences.custom_fonts_enabled = true);
+            buttons.push(components::settings_choice_button("reader-custom-fonts", custom_label, None, custom, theme).on_click(cx.listener(|this, _, window, cx| {
                 this.document.epub().font_picker.update(cx, |picker, cx| picker.show(window, cx));
             })));
         }
         components::settings_field(if self.document.epub().cjk_sample.is_some() { text!(reader::latin_typeface) } else { text!(reader::typeface) }, SettingsControlWidth::Full, theme)
             .child(components::settings_choices("reader-typeface", buttons, theme))
-            .when(SYSTEM_FONT_PICKER, |row| row.child(self.document.epub().font_picker.clone()))
     }
     pub(crate) fn cjk_typeface_row(&self, theme: components::BrowserTheme, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let preferences = ReaderSettings::preferences(cx).clone();

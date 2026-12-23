@@ -4,7 +4,7 @@ use server_asset_store::{AssetError, AssetKind, FsAssetStore};
 use server_postgres::{AssetApplication, PostgresDatabase, PostgresSyncRepository};
 use sqlx::{PgPool, Row, postgres::PgPoolOptions};
 use std::{io::Cursor, sync::Arc};
-use sync_common::{LibraryId, api::assets::BlobManifestEntry};
+use sync_common::{LibraryId, api::assets::{BlobManifestEntry, OwnedBlob}};
 use tokio::io::AsyncReadExt;
 
 struct Fixture {
@@ -101,11 +101,10 @@ async fn canonical_bytes_are_charged_once_and_remain_until_the_last_reference() 
     // can be uploaded/verified or adopted through manifest negotiation.
     f.put("alice", second_library, second, bytes.clone()).await;
     let response = f.assets.negotiate_books("alice", &third_library, vec![BlobManifestEntry { book_id: third, size_bytes: length, byte_checksum: Some(checksum) }]).await.unwrap();
-    assert_eq!(response.owned, vec![third]);
+    assert_eq!(response.owned, vec![OwnedBlob { book_id: third, size_bytes: length, byte_checksum: checksum }]);
     assert!(response.upload.is_empty() && response.rejected.is_empty());
     let usage = f.assets.storage_usage("alice").await.unwrap();
     assert_eq!((usage.used_bytes, usage.reserved_bytes), (length, 0));
-    assert_eq!(f.assets.book_storage_usage("alice", 100).await.unwrap().len(), 1);
     assert_eq!(f.assets.library_storage_usage("alice").await.unwrap().iter().map(|entry| entry.used_bytes).sum::<u64>(), length);
     // Every id shares the one file stored under the checksum.
     let files = std::fs::read_dir(f.root.path().join("books")).unwrap().flat_map(|shard| std::fs::read_dir(shard.unwrap().path()).unwrap()).map(|file| file.unwrap().file_name()).collect::<Vec<_>>();

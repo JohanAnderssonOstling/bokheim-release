@@ -88,6 +88,8 @@ pub enum PdfViewEvent {
     /// Cached text layers or the visible page regions changed.
     TextLayersChanged,
     EmbeddedAnnotations(Vec<PdfStoredAnnotation>),
+    /// A pointer selection ended with text selected.
+    SelectionFinished,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -572,7 +574,7 @@ impl PdfView {
     }
 
     fn keyboard_page_target(&mut self, forward: bool) -> f32 {
-        let stride = self.flow_column_height();
+        let stride = self.flow_column_height() * self.visible_page_count().max(1) as f32;
         let unsnapped = if forward { self.flow_offset + stride } else { self.flow_offset - stride };
         if self.zoom_mode == PdfZoomMode::FitHeight {
             return unsnapped;
@@ -2418,6 +2420,9 @@ impl PdfView {
                                 }
                             }
                         }
+                        if view.has_text_selection() {
+                            cx.emit(PdfViewEvent::SelectionFinished);
+                        }
                         cx.stop_propagation();
                     }
                 });
@@ -2425,7 +2430,9 @@ impl PdfView {
             .on_mouse_up_out(MouseButton::Left, move |event, _, cx| {
                 mouse_up_out_target.update(cx, |view, cx| {
                     let target = view.interaction_target(event.position, mouse_up_out_bounds.get());
-                    view.finish_selection_at(target, cx);
+                    if view.finish_selection_at(target, cx) && view.has_text_selection() {
+                        cx.emit(PdfViewEvent::SelectionFinished);
+                    }
                     view.tap_start = None;
                 });
             })

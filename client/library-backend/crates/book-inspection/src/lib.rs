@@ -11,7 +11,6 @@ use std::collections::HashSet;
 use std::io::{self, Read, Seek};
 use std::path::Path;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
 
 pub type MetadataResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -43,42 +42,17 @@ pub fn pdf_identity_document(reader: impl Read + Seek) -> MetadataResult<lopdf::
 pub struct InspectedEpub {
     pub metadata: BookRecord,
     pub toc: Vec<BookTocEntry>,
-    pub timings: EpubInspectionTimings,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct EpubInspectionTimings {
-    pub container_ms: u64,
-    pub evidence_ms: u64,
-    pub toc_ms: u64,
-}
-
-fn profile_epub_phase(stage: &str, elapsed: Duration) {
-    log::debug!(target: "library_epub_profile", "{}", serde_json::json!({"event":"epub_phase", "stage":stage, "elapsed_ns":elapsed.as_nanos()}));
 }
 
 /// Reads package metadata and navigation from one EPUB provider instance.
 /// Authority ingestion uses this instead of maintaining a second EPUB
 /// metadata parser; ordinary library scans can continue to omit the TOC.
 pub fn inspect_epub(path: &Path) -> MetadataResult<InspectedEpub> {
-    let container_started = Instant::now();
     let mut provider = open_epub(path)?;
-    let open_elapsed = container_started.elapsed();
-    let metadata_started = Instant::now();
     let mut metadata = metadata_from_book(path, &mut provider)?;
-    let metadata_elapsed = metadata_started.elapsed();
-    let container_ms = u64::try_from(container_started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    profile_epub_phase("archive_package_open", open_elapsed);
-    profile_epub_phase("declared_metadata", metadata_elapsed);
-    let evidence_started = Instant::now();
     inspect_epub_pages(&mut provider, &mut metadata);
-    let evidence_ms = u64::try_from(evidence_started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let toc_started = Instant::now();
     let toc = sanitize_toc_entries(provider.toc()?.unwrap_or_default());
-    let toc_elapsed = toc_started.elapsed();
-    let toc_ms = u64::try_from(toc_elapsed.as_millis()).unwrap_or(u64::MAX);
-    profile_epub_phase("cached_navigation", toc_elapsed);
-    Ok(InspectedEpub { metadata, toc, timings: EpubInspectionTimings { container_ms, evidence_ms, toc_ms } })
+    Ok(InspectedEpub { metadata, toc })
 }
 
 /// Reads EPUB metadata from any seekable byte source. Browser ingestion uses
@@ -92,7 +66,7 @@ where
     let mut metadata = metadata_from_book(source_name, &mut provider)?;
     inspect_epub_pages(&mut provider, &mut metadata);
     let toc = sanitize_toc_entries(provider.toc()?.unwrap_or_default());
-    Ok(InspectedEpub { metadata, toc, timings: EpubInspectionTimings::default() })
+    Ok(InspectedEpub { metadata, toc })
 }
 
 fn sanitize_toc_entries(entries: Vec<BookTocEntry>) -> Vec<BookTocEntry> {
@@ -112,7 +86,10 @@ fn sanitize_toc_entry(entry: BookTocEntry, depth: usize, count: &mut usize) -> O
         (!value.is_empty() && value.len() <= MAX_TOC_TEXT_BYTES && !value.chars().any(char::is_control)).then(|| value.split_whitespace().collect::<Vec<_>>().join(" "))
     };
     let title = valid_text(entry.title)?;
-    let target = match entry.target { book_model::BookLocation::Document(href) => valid_text(href).unwrap_or_default().into(), target => target };
+    let target = match entry.target {
+        book_model::BookLocation::Document(href) => valid_text(href).unwrap_or_default().into(),
+        target => target,
+    };
     *count += 1;
     let children = entry.children.into_iter().filter_map(|entry| sanitize_toc_entry(entry, depth + 1, count)).collect();
     Some(BookTocEntry { title, target, children })
@@ -150,19 +127,21 @@ fn author_from_field(name: String) -> Option<Contributor> {
 
 /// Producers that write themselves into an author field. A conversion tool is
 /// not a person, and a record naming one is worse than a record naming
-/// nobody: it files books under "Adobe Acrobat" in the author index.
-const AUTHOR_TOOL_PREFIXES: &[&str] =
-    &["adobe", "acrobat", "abbyy", "pscript", "latex", "microsoft", "word", "pdfcreator", "ghostscript", "quark", "indesign", "administrator", "unknown", "untitled", "author", "user", "owner", "none", "scanner", "www.", "http"];
+/// nobody: it files books under "Adobe Acrobat" in the author index. Each is
+/// matched against the field's whole first word, so "Wordsworth" is a person
+/// while "Microsoft Word" and "PScript5.dll" are tools.
+const AUTHOR_TOOLS: &[&str] =
+    &["adobe", "acrobat", "abbyy", "pscript", "latex", "microsoft", "word", "pdfcreator", "ghostscript", "quark", "quarkxpress", "indesign", "administrator", "unknown", "untitled", "author", "user", "owner", "none", "scanner"];
 
 /// Names stated in one raw author field, common to every format.
 ///
-/// Two of the three transformations here are unambiguous and applied; the third
-/// is deliberately absent. `;`, ` and `, ` & ` and ` with ` always separate
-/// people, so they are split on. A comma does not: in "Yakobson, Alexander, Gat,
-/// Azar" it separates two people written surname-first, and in "Grose, Peter,
-/// 1934-" it separates a name from a life date. Splitting on commas therefore
-/// stays out of ingestion, where a wrong guess becomes a permanent author
-/// record, and belongs with the enrichment review a person can correct.
+/// `;`, ` and `, ` & ` and ` with ` always separate people, so they are split
+/// on. A comma usually does not: in "Yakobson, Alexander, Gat, Azar" it separates
+/// two people written surname-first, and in "Grose, Peter, 1934-" it separates a
+/// name from a life date. Only a comma list whose every part is a whole name
+/// ("Lily Mara, Joel Holmes") is split, since a surname-first name always has a
+/// one-word part; a leading surname particle ("de la Cruz, Juan Pablo") keeps
+/// the compound surname together.
 fn author_names(raw: &str) -> Vec<String> {
     const SEPARATORS: &[&str] = &[";", " and ", " & ", " with ", " AND ", " With "];
     // Tested whole, before splitting: "LaTeX with hyperref package" is one tool
@@ -179,9 +158,15 @@ fn author_names(raw: &str) -> Vec<String> {
     for separator in SEPARATORS {
         parts = parts.iter().flat_map(|part| part.split(separator)).map(str::to_owned).collect();
     }
+    fn full_names(name: &str) -> Option<Vec<String>> {
+        const SURNAME_PARTICLES: &[&str] = &["de", "del", "della", "di", "da", "du", "dos", "la", "le", "van", "von", "der", "den", "ter", "al", "el", "bin", "ibn"];
+        let parts = name.split(',').map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>();
+        let particle = parts.first()?.split_whitespace().next().is_some_and(|word| SURNAME_PARTICLES.contains(&word.to_lowercase().as_str()));
+        (parts.len() >= 2 && !particle && parts.iter().all(|part| part.split_whitespace().count() >= 2)).then(|| parts.into_iter().map(str::to_owned).collect())
+    }
     parts
         .into_iter()
-        .map(|part| {
+        .flat_map(|part| {
             // Strip role markers, trailing life dates, and full stops from names.
             let mut name = part.trim().to_owned();
             while let Some(open) = name.rfind('(') {
@@ -204,16 +189,22 @@ fn author_names(raw: &str) -> Vec<String> {
             // becomes "Piper , Murphy" unless the gap is closed.
             name = name.split_whitespace().collect::<Vec<_>>().join(" ").replace(" ,", ",").replace(" .", ".");
             name = name.trim().trim_end_matches([',', ';']).trim().to_owned();
-            // "Renehan, Edward." keeps a surname-first form but loses the stop; an
-            // initial ("Piper, Fred C.") keeps it, because there the stop is the name.
-            if name.ends_with('.') {
-                let stem = name.trim_end_matches('.');
-                let last_word = stem.rsplit([' ', ',']).next().unwrap_or_default();
-                if last_word.chars().count() > 1 {
-                    name = stem.trim().to_owned();
-                }
-            }
-            name
+            full_names(&name)
+                .unwrap_or_else(|| vec![name])
+                .into_iter()
+                .map(|mut name| {
+                    // "Renehan, Edward." keeps a surname-first form but loses the stop; an
+                    // initial ("Piper, Fred C.") keeps it, because there the stop is the name.
+                    if name.ends_with('.') {
+                        let stem = name.trim_end_matches('.');
+                        let last_word = stem.rsplit([' ', ',']).next().unwrap_or_default();
+                        if last_word.chars().count() > 1 {
+                            name = stem.trim().to_owned();
+                        }
+                    }
+                    name
+                })
+                .collect::<Vec<_>>()
         })
         .filter(|name| !name.is_empty() && !is_author_tool(name))
         .collect()
@@ -221,7 +212,8 @@ fn author_names(raw: &str) -> Vec<String> {
 
 fn is_author_tool(name: &str) -> bool {
     let lowered = name.trim().to_ascii_lowercase();
-    unusable_filename_title(name) || AUTHOR_TOOL_PREFIXES.iter().any(|prefix| lowered.starts_with(prefix))
+    let first_word = lowered.split(|character: char| !character.is_alphabetic()).find(|word| !word.is_empty()).unwrap_or_default();
+    unusable_filename_title(name) || lowered.starts_with("www.") || lowered.starts_with("http") || AUTHOR_TOOLS.contains(&first_word)
 }
 
 /// The blurb a reader should be given, where a book states two.
@@ -284,6 +276,7 @@ pub(crate) fn contributors_from_credits(credits: Vec<MetadataCredit>) -> Vec<Con
 }
 
 fn metadata_from_declared(path: &Path, metadata: DeclaredMetadata) -> MetadataResult<BookRecord> {
+    let collections = metadata.collections();
     let contributors = contributors_from_credits(metadata.credits);
 
     let mut identifiers = metadata
@@ -335,6 +328,8 @@ fn metadata_from_declared(path: &Path, metadata: DeclaredMetadata) -> MetadataRe
     let title = if metadata.title.trim().is_empty() { fallback_metadata(path).metadata.title } else { metadata.title };
     let subtitle = metadata.alternate_titles.iter().find(|title| title.title_type.as_deref().is_some_and(|kind| kind.eq_ignore_ascii_case("subtitle"))).map(|title| title.value.clone());
     let mut book = BookMetadata {
+        first_publication_year: None,
+        collections,
         identifiers,
         publishers: metadata.publishers,
         // Optional source metadata must not reject an otherwise readable book.
@@ -438,17 +433,8 @@ mod tests {
 }
 
 fn inspect_epub_pages(provider: &mut Book, book: &mut BookRecord) {
-    let profiling = log::log_enabled!(target: "library_epub_profile", log::Level::Debug);
-    let scan_started = profiling.then(Instant::now);
     let sections = document_evidence::inspect(provider, book);
-    if let Some(started) = scan_started {
-        profile_epub_phase("evidence_scan", started.elapsed());
-    }
-    let apply_started = profiling.then(Instant::now);
     evidence::apply_evidence(book, &sections, "epub");
-    if let Some(started) = apply_started {
-        profile_epub_phase("evidence_apply", started.elapsed());
-    }
 }
 
 /// Page evidence alone, for inspection tools.

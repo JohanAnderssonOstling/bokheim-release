@@ -144,6 +144,10 @@ pub(super) struct MetadataProto {
     pub year: Option<i32>,
     #[prost(message, repeated, tag = "5")]
     pub subjects: Vec<SubjectProto>,
+    #[prost(message, repeated, tag = "6")]
+    pub collections: Vec<CollectionProto>,
+    #[prost(sint32, optional, tag = "7")]
+    pub first_publication_year: Option<i32>,
 }
 impl Schema for MetadataProto {
     fn fields() -> &'static [Field] {
@@ -153,6 +157,8 @@ impl Schema for MetadataProto {
             Field { tag: 3, kind: Kind::Bytes(4096), count: 4096 },
             Field { tag: 4, kind: Kind::Varint(u32::MAX as u64), count: 1 },
             Field { tag: 5, kind: Kind::Message(<SubjectProto as Schema>::fields), count: 4096 },
+            Field { tag: 6, kind: Kind::Message(<CollectionProto as Schema>::fields), count: 256 },
+            Field { tag: 7, kind: Kind::Varint(u32::MAX as u64), count: 1 },
         ]
     }
 }
@@ -177,6 +183,15 @@ impl Codec for BookMetadata {
         for item in (&self.subjects).iter() {
             encoder.message(5, |encoder| item.encode_fields(encoder))?;
         }
+        for item in (&self.collections).iter() {
+            encoder.message(6, |encoder| item.encode_fields(encoder))?;
+        }
+        if let Some(item) = (&self.first_publication_year).as_ref() {
+            {
+                let scalar = (((*item as u32) << 1) ^ ((*item >> 31) as u32)) as u64;
+                encoder.varint(7, scalar)?;
+            }
+        }
         Ok(())
     }
     fn from_proto(value: Self::Proto) -> Result<Self, WireError> {
@@ -186,6 +201,62 @@ impl Codec for BookMetadata {
             languages: value.languages.into_iter().map(|item| Ok(LanguageTag::parse(item).map_err(invalid)?)).collect::<Result<_, WireError>>()?,
             year: value.year.map(|item| Ok(item)).transpose()?,
             subjects: value.subjects.into_iter().map(|item| Ok(<BookSubject as Codec>::from_proto(item)?)).collect::<Result<_, WireError>>()?,
+            collections: value.collections.into_iter().map(|item| Ok(<BookCollection as Codec>::from_proto(item)?)).collect::<Result<_, WireError>>()?,
+            first_publication_year: value.first_publication_year.map(|item| Ok(item)).transpose()?,
+        })
+    }
+}
+#[derive(Clone, PartialEq, Message)]
+pub(super) struct CollectionProto {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(string, optional, tag = "2")]
+    pub edition: Option<String>,
+    #[prost(string, optional, tag = "3")]
+    pub position: Option<String>,
+    #[prost(string, repeated, tag = "4")]
+    pub sources: Vec<String>,
+    #[prost(string, repeated, tag = "5")]
+    pub raw: Vec<String>,
+}
+impl Schema for CollectionProto {
+    fn fields() -> &'static [Field] {
+        &[
+            Field { tag: 1, kind: Kind::Bytes(4096), count: 1 },
+            Field { tag: 2, kind: Kind::Bytes(4096), count: 1 },
+            Field { tag: 3, kind: Kind::Bytes(4096), count: 1 },
+            Field { tag: 4, kind: Kind::Bytes(4096), count: 64 },
+            Field { tag: 5, kind: Kind::Bytes(4096), count: 256 },
+        ]
+    }
+}
+impl Codec for BookCollection {
+    type Proto = CollectionProto;
+    fn encode_fields(&self, encoder: &mut Encoder<'_>) -> Result<(), WireError> {
+        if !(&self.name).as_bytes().is_empty() {
+            encoder.bytes(1, (&self.name).as_bytes())?;
+        }
+        if let Some(item) = (&self.edition).as_ref() {
+            encoder.bytes(2, item.as_bytes())?;
+        }
+        if let Some(item) = (&self.position).as_ref() {
+            encoder.bytes(3, item.as_bytes())?;
+        }
+        for item in (&self.sources).iter() {
+            encoder.bytes(4, item.as_bytes())?;
+        }
+        for item in (&self.raw).iter() {
+            encoder.bytes(5, item.as_bytes())?;
+        }
+        Ok(())
+    }
+    fn from_proto(value: Self::Proto) -> Result<Self, WireError> {
+        Ok(Self {
+            name: value.name,
+            edition: value.edition.map(|item| Ok(item)).transpose()?,
+            position: value.position.map(|item| Ok(item)).transpose()?,
+            sources: value.sources.into_iter().map(|item| Ok(item)).collect::<Result<_, WireError>>()?,
+            raw: value.raw.into_iter().map(|item| Ok(item)).collect::<Result<_, WireError>>()?,
         })
     }
 }

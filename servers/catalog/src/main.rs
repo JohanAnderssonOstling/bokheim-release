@@ -468,7 +468,7 @@ mod enrichment_tests {
         let http = http_response::blocking_client_builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
         assert_eq!(store_book_with_embedded_cover(dir.path(), &db, &http, &bytes, "book.epub", None).unwrap(), hash);
         serving.join().unwrap();
-        let expected = thumbnail::generate_thumbnail_with_pdf_renderer("epub", Cursor::new(bytes.clone()), thumbnail::render_pdf_cover).unwrap().unwrap();
+        let expected = thumbnail::generate_thumbnail(book_model::BookFormat::Epub, Cursor::new(bytes.clone())).unwrap().unwrap();
         assert_eq!(std::fs::read(dir.path().join(format!("covers/{hash}.jpg"))).unwrap(), expected);
         assert_eq!(std::fs::read(dir.path().join(format!("covers/{hash}.jpg"))).unwrap(), expected);
         assert_eq!(std::fs::read(dir.path().join(format!("books/{hash}.epub"))).unwrap(), bytes);
@@ -527,7 +527,9 @@ mod enrichment_tests {
         let _restore = RestoreEnvironment(std::env::var_os("BOKHEIM_METADATA_URL"));
         let bytes = include_bytes!("../../../client/library-backend/crates/book-inspection/tests/fixtures/back-matter-evidence.epub");
         let hash = content_address::hash_reader(&mut &bytes[..]).unwrap().to_hex();
-        let versions = thumbnail::thumbnail_from_image(&image::RgbImage::new(8, 8)).unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(8, 8).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let versions = thumbnail::thumbnail_from_bytes(png.get_ref()).unwrap();
         for scenario in ["retained", "source", "missing", "broken_source"] {
             let dir = tempfile::tempdir().unwrap();
             let db = curation::open(dir.path()).unwrap();

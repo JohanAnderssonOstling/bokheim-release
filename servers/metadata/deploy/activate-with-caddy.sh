@@ -11,7 +11,7 @@ installed=/etc/caddy/Caddyfile
 caddy_env=/etc/bokheim/caddy.env
 incoming=/var/lib/bokheim-deploy/metadata-incoming/metadata-server
 helper=/usr/local/sbin/bokheim-deploy-metadata
-answers=/home/johan/data/openlibrary/answers-current.sqlite
+catalogue=/home/johan/data/openlibrary/works-current.sqlite
 
 exec 9>/home/johan/data/openlibrary/v3/metadata-release.lock
 flock -n 9 || { echo 'Another metadata release is running' >&2; exit 1; }
@@ -23,7 +23,7 @@ for file in "${installed}" "${caddy_env}" "${incoming}" "${helper}"; do
 done
 test -x "${incoming}"
 test -x "${helper}"
-test -r "${answers}"
+test -r "${catalogue}"
 
 temporary=$(mktemp -d /var/tmp/bokheim-metadata-route.XXXXXX)
 candidate=${temporary}/Caddyfile

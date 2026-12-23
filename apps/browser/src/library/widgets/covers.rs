@@ -1,8 +1,10 @@
 //! Shared cover decoding, weak cache lookups, and eviction signals.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::sync::{Arc, Weak};
 
+use content_address::BookId;
 use gpui::{App, BackgroundExecutor, RenderImage};
 use gpui_image_eviction::trim_unused_images_after_transition;
 use library_backend::{LibraryError};
@@ -19,6 +21,16 @@ pub(crate) type LoadedCover = Arc<RenderImage>;
 pub(super) type BrowseCovers = CoverCache<(Uuid, CardKey)>;
 
 impl gpui::Global for BrowseCovers {}
+
+/// Published thumbnails end remembered absences, including for books with no
+/// card on screen to hear about them.
+pub(crate) fn forget_missing_covers(books: &HashSet<BookId>, cx: &mut App) {
+    if books.is_empty() || !cx.has_global::<BrowseCovers>() {
+        return;
+    }
+    let keys: HashSet<CardKey> = books.iter().map(|book| CardKey::from(*book)).collect();
+    cx.global_mut::<BrowseCovers>().retain_missing(|(_, key)| !keys.contains(key));
+}
 
 #[derive(Default)]
 pub(crate) struct CoversEvicted;

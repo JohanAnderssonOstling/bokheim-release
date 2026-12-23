@@ -1,23 +1,18 @@
-use crate::{PerformanceTrace, SyncRequestError};
+use crate::SyncRequestError;
 use client_platform_runtime::executor::timeout;
 use reqwest::{RequestBuilder, header};
 use std::time::Duration;
 use sync_common::http as wire;
 use sync_common::http::Contract;
 
-pub(crate) async fn send<T: Contract, R: Contract>(request: RequestBuilder, value: &T) -> Result<R, SyncRequestError> {
-    let mut trace = PerformanceTrace::new("binary_request", "encode_request_response_decode");
-    send_with_trace(request, value, &mut trace).await
-}
-
 pub(crate) fn encoded_request<T: Contract>(request: RequestBuilder, value: &T) -> Result<RequestBuilder, wire::WireError> {
     Ok(request.header(header::ACCEPT, wire::MEDIA_TYPE).header(header::CONTENT_TYPE, wire::MEDIA_TYPE).body(wire::encode(value)?))
 }
 
-pub(crate) async fn send_with_trace<T: Contract, R: Contract>(request: RequestBuilder, value: &T, trace: &mut PerformanceTrace) -> Result<R, SyncRequestError> {
+pub(crate) async fn send<T: Contract, R: Contract>(request: RequestBuilder, value: &T) -> Result<R, SyncRequestError> {
     // Bound headers and response-body consumption together, on native and web.
-    let result = timeout(Duration::from_secs(60), async {
-        let response = encoded_request(request.header("x-bokheim-trace-id", trace.id()), value)?.send().await?;
+    timeout(Duration::from_secs(60), async {
+        let response = encoded_request(request, value)?.send().await?;
         let status = response.status();
         if matches!(status, reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE) {
             if let Some(delay) = response.headers().get(header::RETRY_AFTER).and_then(|value| value.to_str().ok()).and_then(crate::state::retry_after) {
@@ -29,9 +24,7 @@ pub(crate) async fn send_with_trace<T: Contract, R: Contract>(request: RequestBu
         Ok(wire::decode(&bytes, wire::MAX_DECODED_RESPONSE_BYTES)?)
     })
     .await
-    .unwrap_or(Err(SyncRequestError::TimedOut));
-    trace.finish(result.is_ok());
-    result
+    .unwrap_or(Err(SyncRequestError::TimedOut))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -53,7 +46,6 @@ mod tests {
             post(|Path(status): Path<u16>, headers: HeaderMap, body: Bytes| async move {
                 assert_eq!(headers.get(header::ACCEPT).unwrap(), wire::MEDIA_TYPE);
                 assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), wire::MEDIA_TYPE);
-                assert!(headers.contains_key("x-bokheim-trace-id"));
                 wire::decode::<()>(&body, wire::MAX_DECODED_REQUEST_BYTES).unwrap();
                 (StatusCode::from_u16(status).unwrap(), "service rejected request")
             }),

@@ -18,6 +18,7 @@ export async function openStaged(name) {
     return opening.get(name);
 }
 export function closeStaged(name) {
+    // Keep the handle registered if close throws, so a later close can retry.
     handles.get(name)?.close();
     handles.delete(name);
 }

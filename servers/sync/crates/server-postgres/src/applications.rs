@@ -2,13 +2,12 @@ use crate::PostgresDatabase;
 use crate::assets::BookUploadReservation;
 use crate::assets::{self, BookUploadAdmission};
 use crate::cleanup::lock_publication;
-use account_contract::{BookStorageUsage, LibraryStorageUsage, StorageUsage};
+use account_contract::{LibraryStorageUsage, StorageUsage};
 use content_address::ContentHash;
 use server_asset_store::{AssetError, AssetKind, AssetReader, FsAssetStore, StoredAsset};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
 use sync_common::BookId;
 use sync_common::api::assets::{BlobManifestEntry, BlobManifestResponse};
 use tokio::sync::Notify;
@@ -62,12 +61,6 @@ impl AssetApplication {
         Ok(present)
     }
 
-    pub async fn remove_thumbnail(&self, user_id: &str, library_id: &sync_common::LibraryId, hash: &BookId) -> Result<(), AssetError> {
-        self.require_library(user_id, library_id).await?;
-        assets::validate_thumbnail(&self.pool, user_id, library_id, hash, 0).await?;
-        self.store.remove_thumbnail(user_id, hash).await
-    }
-
     async fn require_library(&self, user_id: &str, library_id: &sync_common::LibraryId) -> Result<(), AssetError> {
         let enabled: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM libraries WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL)")
             .bind(library_id.to_string())
@@ -94,7 +87,6 @@ impl AssetApplication {
         }
         // Older clients omit the checksum. An unchanged book's id is its checksum.
         let blobs = blobs.into_iter().map(|blob| BlobManifestEntry { byte_checksum: blob.byte_checksum.or(Some(ContentHash::from_bytes(blob.book_id.to_bytes()))), ..blob }).collect::<Vec<_>>();
-        let phase_started = Instant::now();
         // Verify and pin a temporary catalog inode before taking database
         // locks. A cancellation or rejected claim releases these temporary links.
         let mut catalog = HashMap::new();
@@ -115,7 +107,6 @@ impl AssetApplication {
         if adopted_catalog {
             self.cleanup.notify_one();
         }
-        tracing::debug!(target: "sync_performance", phase = "manifest_database", elapsed_ms = phase_started.elapsed().as_secs_f64() * 1000.0);
         Ok(response)
     }
 
@@ -125,10 +116,6 @@ impl AssetApplication {
 
     pub async fn library_storage_usage(&self, user_id: &str) -> Result<Vec<LibraryStorageUsage>, AssetError> {
         assets::library_storage_usage(&self.pool, user_id).await
-    }
-
-    pub async fn book_storage_usage(&self, user_id: &str, limit: usize) -> Result<Vec<BookStorageUsage>, AssetError> {
-        assets::book_storage_usage(&self.pool, user_id, limit).await
     }
 
     pub async fn open_from(&self, user_id: &str, library_id: &sync_common::LibraryId, kind: AssetKind, hash: &BookId, offset: u64) -> Result<Option<StoredAsset>, AssetError> {
@@ -164,9 +151,7 @@ impl AssetApplication {
         self.require_library(user_id, library_id).await?;
 
         // Reserve and verify actual bytes even when an object is already owned.
-        let phase_started = Instant::now();
         let admission = assets::reserve_book_upload(&self.pool, user_id, library_id, hash, length, checksum).await?;
-        tracing::debug!(target: "sync_performance", phase = "upload_reservation", library_id = %library_id, bytes = length, elapsed_ms = phase_started.elapsed().as_secs_f64() * 1000.0);
         let mut cleanup = match &admission {
             BookUploadAdmission::Reserved(reservation) => Some(BookReservationCleanup::new(self.pool.clone(), reservation.clone())),
             BookUploadAdmission::AlreadyOwned => None,
@@ -175,12 +160,9 @@ impl AssetApplication {
             let staged = self.store.stage_book(user_id, checksum, Some(length), reader).await?;
             let mut transaction = self.pool.begin().await.map_err(storage)?;
             lock_publication(&mut transaction).await?;
-            let phase_started = Instant::now();
             assets::finish_book_upload(&mut transaction, user_id, library_id, hash, &admission, staged.size_bytes(), checksum).await?;
             staged.publish().await?;
-            let result = transaction.commit().await.map_err(storage);
-            tracing::debug!(target: "sync_performance", phase = "commit_upload_accounting", ok = result.is_ok(), elapsed_ms = phase_started.elapsed().as_secs_f64() * 1000.0);
-            result
+            transaction.commit().await.map_err(storage)
         }
         .await;
         if result.is_err() {

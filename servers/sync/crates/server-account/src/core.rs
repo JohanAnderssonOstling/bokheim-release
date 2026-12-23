@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-pub use account_contract::{AccountIdentity, SessionRevocation};
+pub use account_contract::AccountIdentity;
 
 /// A newly issued opaque server-side session. The raw token crosses the
 /// boundary exactly once; persistence adapters store only its digest.
@@ -16,14 +16,6 @@ pub struct IssuedSession {
     pub refresh_token: String,
     pub refresh_expires_at: DateTime<Utc>,
     pub user: AccountIdentity,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AccountSession {
-    pub session_id: String,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub current: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

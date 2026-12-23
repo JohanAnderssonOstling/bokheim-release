@@ -8,7 +8,7 @@ use ui_components as components;
 use ui_components::SettingsControlWidth;
 use ui_text::text;
 
-const DESKTOP_FULLSCREEN: bool = cfg!(all(not(feature = "mobile"), any(target_os = "linux", target_os = "macos", target_os = "windows")));
+pub(crate) const DESKTOP_FULLSCREEN: bool = cfg!(all(not(feature = "mobile"), any(target_os = "linux", target_os = "macos", target_os = "windows")));
 
 /// A format's stored value and control identity; rendering and saving are shared.
 #[derive(Clone, Copy)]
@@ -97,13 +97,11 @@ pub(crate) fn spacing_rows(settings: [SpacingSetting; 3], theme: components::Bro
 }
 
 pub(crate) fn body(window: &Window, theme: components::BrowserTheme, cx: &App) -> components::scroll::Scrollable<Div> {
-    components::reader_settings_tab_body(theme, window)
-        .when(!cfg!(feature = "kobo"), |body| {
-            let selected = cx.try_global::<components::theme::SelectedPalette>().map(|selection| (selection.0, selection.1));
-            let picker = components::theme_picker("reader-theme", selected, |tint, appearance, _, cx| components::theme::select_palette(tint, appearance, cx));
-            body.child(components::settings_section(theme).child(components::settings_field(text!(reader::theme), SettingsControlWidth::Full, theme).child(picker)))
-        })
-        .children(fullscreen_group(window, theme))
+    components::reader_settings_tab_body(theme, window).when(!cfg!(feature = "kobo"), |body| {
+        let selected = cx.try_global::<components::theme::SelectedPalette>().map(|selection| (selection.0, selection.1));
+        let picker = components::theme_picker("reader-theme", selected, |tint, appearance, _, cx| components::theme::select_palette(tint, appearance, cx));
+        body.child(components::settings_section(theme).child(components::settings_field(text!(reader::theme), SettingsControlWidth::Full, theme).child(picker)))
+    })
 }
 
 pub(crate) fn observe_fullscreen<C: 'static>(window: &mut Window, cx: &mut Context<C>) {
@@ -119,15 +117,4 @@ pub(crate) fn observe_fullscreen<C: 'static>(window: &mut Window, cx: &mut Conte
         })
         .detach();
     }
-}
-
-fn fullscreen_group(window: &Window, theme: components::BrowserTheme) -> Option<Div> {
-    DESKTOP_FULLSCREEN.then(|| {
-        let checkbox = components::reader_setting_checkbox("reader-toggle-fullscreen", text!(reader::full_screen), window.is_fullscreen(), theme).on_click(|enabled, window, _| {
-            if window.is_fullscreen() != *enabled {
-                window.toggle_fullscreen();
-            }
-        });
-        components::settings_section(theme).child(div().w_full().child(checkbox))
-    })
 }

@@ -1,11 +1,13 @@
 use ui_text::text;
 
 use super::*;
-use gpui::{Anchor, Entity, EventEmitter, ObjectFit, TouchEvent, TouchId, TouchPhase, anchored, deferred, img, point, rems};
+use gpui::{Anchor, Entity, EventEmitter, ObjectFit, Subscription, TouchEvent, TouchId, TouchPhase, anchored, deferred, img, point, rems};
 use std::rc::Rc;
 use ui_components::{Button, PLAYER_DOCK_HEIGHT_REM, PLAYER_DOCK_TEXT_SIZE_REM, PlaybackTransportAction, SPACE_SM, TransportLayout, playback_secondary_button};
 
 mod gestures;
+#[cfg(feature = "kobo")]
+mod volume;
 
 pub enum DockAction {
     /// Show the expanded player page.
@@ -22,6 +24,9 @@ const SWIPE_THRESHOLD: f32 = 40.0;
 /// streaming resources of its own.
 pub struct AudiobookDock {
     player: Entity<PlaybackSession>,
+    playback_subscription: Option<Subscription>,
+    compact: bool,
+    compact_display: Option<CompactDisplay>,
     /// Drawn inside the expanded player sheet instead of the dock.
     inline: bool,
     /// The fraction of the current chapter the pointer/finger is dragging the
@@ -39,6 +44,14 @@ pub struct AudiobookDock {
     seek_swipe: gestures::SeekSwipe,
     seek_finish: Option<gpui::Task<()>>,
     measured: Rc<Cell<NowPlayingMeasure>>,
+}
+
+#[derive(PartialEq)]
+struct CompactDisplay {
+    title: Option<String>,
+    cover: Option<u64>,
+    error: Option<String>,
+    playing: bool,
 }
 
 /// Sizes the expanded player measured on the previous frame.
@@ -62,9 +75,53 @@ impl AudiobookDock {
         Self::create(player, true, cx)
     }
 
-    fn create(player: Entity<PlaybackSession>, inline: bool, cx: &mut Context<Self>) -> Self {
-        cx.observe(&player, |_, _, cx| cx.notify()).detach();
-        Self { player, inline, scrub: None, scrub_touch: None, hover_x: None, progress_bounds: Rc::new(Cell::new(Bounds::default())), swipe: None, seek_swipe: gestures::SeekSwipe::default(), seek_finish: None, measured: Rc::default() }
+    fn create(player: Entity<PlaybackSession>, inline: bool, _cx: &mut Context<Self>) -> Self {
+        Self {
+            player,
+            playback_subscription: None,
+            compact: false,
+            compact_display: None,
+            inline,
+            scrub: None,
+            scrub_touch: None,
+            hover_x: None,
+            progress_bounds: Rc::new(Cell::new(Bounds::default())),
+            swipe: None,
+            seek_swipe: gestures::SeekSwipe::default(),
+            seek_finish: None,
+            measured: Rc::default(),
+        }
+    }
+
+    /// Hidden views do not observe playback. The compact dock has no progress display.
+    pub fn set_visible(&mut self, visible: bool, window: &Window, cx: &mut Context<Self>) {
+        self.compact = !self.inline && ui_components::uses_mobile_reader_controls(window);
+        if !visible {
+            self.playback_subscription = None;
+        } else if self.playback_subscription.is_none() {
+            self.compact_display = Some(self.compact_display(cx));
+            self.playback_subscription = Some(cx.observe(&self.player, |dock, _, cx| {
+                if dock.compact {
+                    let display = dock.compact_display(cx);
+                    if dock.compact_display.as_ref() == Some(&display) {
+                        return;
+                    }
+                    dock.compact_display = Some(display);
+                }
+                cx.notify();
+            }));
+            cx.notify();
+        }
+    }
+
+    fn compact_display(&self, cx: &App) -> CompactDisplay {
+        let player = self.player.read(cx);
+        CompactDisplay {
+            title: player.book.as_ref().map(|book| book.title.clone()),
+            cover: player.book.as_ref().and_then(|book| book.cover.as_ref()).map(|cover| cover.id()),
+            error: player.error.clone(),
+            playing: player.transport_playing(),
+        }
     }
 
     fn open_chapters(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -103,7 +160,7 @@ impl AudiobookDock {
                 rows = rows.child(ui_components::muted_line(text!(browse::no_contents_available), theme));
             }
             let height = (window.viewport_size().height - window.insets().effective().top).max(px(0.0));
-            sheet.title(text!(browse::chapters)).title_bar(!ui_components::has_native_back_button()).size(height).child(rows.pb(window.insets().effective().bottom))
+            sheet.title(text!(browse::chapters)).title_bar(!ui_components::has_native_back_button()).size(height).child(rows)
         });
     }
 
@@ -123,7 +180,7 @@ impl AudiobookDock {
                         Err(_) => ui_components::muted_line(text!(browse::could_not_load_book_details_please_try_again), theme).into_any_element(),
                     };
                     let height = (window.viewport_size().height - window.insets().effective().top).max(px(0.0));
-                    sheet.title(text!(common::info)).title_bar(!ui_components::has_native_back_button()).size(height).child(div().w_full().pb(window.insets().effective().bottom).child(content))
+                    sheet.title(text!(common::info)).title_bar(!ui_components::has_native_back_button()).size(height).child(div().w_full().child(content))
                 });
             });
         }).detach();
@@ -259,20 +316,23 @@ impl AudiobookDock {
     /// they share an id and the recorded bounds.
     fn scrubbable(&self, track: gpui::Div, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
         let progress_bounds = self.progress_bounds.clone();
-        let tooltip =
-            self.hover_x.and_then(|x| {
-                let fraction = self.track_fraction(x)?;
-                let player = self.player.read(cx);
-                let chapter = player.book.as_ref()?.chapters.get(player.active_chapter_index())?;
-                let time = super::format_time(super::chapter_position_at_fraction(Duration::ZERO, chapter.end().saturating_sub(chapter.start()), fraction));
-                let theme = ui_components::browser_theme(cx);
-                Some(
-                    deferred(anchored().anchor(Anchor::BottomLeft).position(point(x, self.progress_bounds.get().top() - px(ui_components::SPACE_XS))).snap_to_window().child(
-                        ui_components::caption_line(time, theme).px(px(SPACE_SM)).py(px(ui_components::SPACE_XS)).bg(theme.page_bg).text_color(theme.text).border_1().border_color(theme.rule),
-                    ))
-                    .with_priority(2),
+        let tooltip = self.hover_x.and_then(|x| {
+            let fraction = self.track_fraction(x)?;
+            let player = self.player.read(cx);
+            let chapter = player.book.as_ref()?.chapters.get(player.active_chapter_index())?;
+            let time = super::format_time(super::chapter_position_at_fraction(Duration::ZERO, chapter.end().saturating_sub(chapter.start()), fraction));
+            let theme = ui_components::browser_theme(cx);
+            Some(
+                deferred(
+                    anchored()
+                        .anchor(Anchor::BottomLeft)
+                        .position(point(x, self.progress_bounds.get().top() - px(ui_components::SPACE_XS)))
+                        .snap_to_window()
+                        .child(ui_components::caption_line(time, theme).px(px(SPACE_SM)).py(px(ui_components::SPACE_XS)).bg(theme.page_bg).text_color(theme.text).border_1().border_color(theme.rule)),
                 )
-            });
+                .with_priority(2),
+            )
+        });
         track
             .id("audiobook-dock-progress")
             .cursor_pointer()
@@ -387,18 +447,15 @@ impl Render for AudiobookDock {
             self.seek_swipe = gestures::SeekSwipe::default();
         }
 
-        let position = player.position;
-        let (chapter_position, chapter_duration) = player
-            .book
-            .as_ref()
-            .and_then(|book| book.chapters.get(player.active_chapter_index()))
-            .map(|chapter| {
-                let duration = chapter.end().saturating_sub(chapter.start());
-                (position.saturating_sub(chapter.start()).min(duration), duration)
-            })
-            .unwrap_or_default();
+        let (chapter_position, chapter_duration) = player.chapter_progress();
+        let chapter_position = if cfg!(feature = "kobo") && chapter_position < chapter_duration { Duration::from_secs(chapter_position.as_secs() / 60 * 60) } else { chapter_position };
         let progress_fraction = if chapter_duration.is_zero() { 0.0 } else { (chapter_position.as_secs_f64() / chapter_duration.as_secs_f64()) as f32 };
-        let title = player.book.as_ref().map(|book| book.title.clone()).unwrap_or_else(|| text!(audiobook::opening_audiobook).into());
+        // A book that failed to open shows why, instead of opening forever.
+        let title = match (&player.book, &player.error) {
+            (Some(book), _) => book.title.clone(),
+            (None, Some(error)) => error.clone().into(),
+            (None, None) => text!(audiobook::opening_audiobook).into(),
+        };
         let current_chapter = player.book.as_ref().and_then(|book| book.chapters.get(player.active_chapter_index())).map(|chapter| super::chapter_display_title(&chapter.title)).unwrap_or_else(|| text!(audiobook::no_chapter).into());
         let playing = player.transport_playing();
         if compact && !self.inline {
@@ -406,6 +463,15 @@ impl Render for AudiobookDock {
                 cx.stop_propagation();
                 dock.toggle_playback(cx);
             }));
+            let controls = ui_components::row(0.0)
+                .w_full()
+                .h(rems(3.5))
+                .px(rems(SPACE_SM / 16.0))
+                .gap(rems(SPACE_SM / 16.0))
+                .child(cover_box(cover, 3.0))
+                .child(ui_components::single_line(title).flex_1().min_w_0().text_size(rems(PLAYER_DOCK_TEXT_SIZE_REM)).line_height_auto());
+            #[cfg(feature = "kobo")]
+            let controls = controls.child(volume::button(theme));
             return ui_components::bottom_bar(theme)
                 .id("audiobook-dock")
                 .debug_selector(|| "audiobook-dock".into())
@@ -413,16 +479,7 @@ impl Render for AudiobookDock {
                 .cursor_pointer()
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(DockAction::Expand)))
                 .on_scroll_wheel(cx.listener(|dock, event, _, cx| dock.handle_swipe(event, cx)))
-                .child(
-                    ui_components::row(0.0)
-                        .w_full()
-                        .h(rems(3.5))
-                        .px(rems(SPACE_SM / 16.0))
-                        .gap(rems(SPACE_SM / 16.0))
-                        .child(cover_box(cover, 3.0))
-                        .child(ui_components::single_line(title).flex_1().min_w_0().text_size(rems(PLAYER_DOCK_TEXT_SIZE_REM)).line_height_auto())
-                        .child(play),
-                )
+                .child(controls.child(play))
                 .into_any_element();
         }
         let display_fraction = self.scrub.unwrap_or(progress_fraction);
@@ -492,6 +549,8 @@ impl Render for AudiobookDock {
                 let transport = ui_components::now_playing_transport().id("mobile-playback-controls").overflow_x_scroll().relative().children(buttons).on_prepaint(record(|measured| &mut measured.controls, width));
                 // Both rows span the full width, so their outer buttons line up.
                 let tools = ui_components::now_playing_tools().child(speed).child(sleep).child(self.chapters_button(theme, cx)).child(self.description_button(theme, cx));
+                #[cfg(feature = "kobo")]
+                let tools = tools.child(volume::button(theme));
                 panel.child(transport).child(tools)
             } else {
                 let controls = ui_components::row(0.0)
@@ -506,6 +565,8 @@ impl Render for AudiobookDock {
                     .children(buttons)
                     .child(speed)
                     .child(sleep);
+                #[cfg(feature = "kobo")]
+                let controls = controls.child(volume::button(theme));
                 panel.child(controls)
             };
             let artwork = match cover {
@@ -539,9 +600,11 @@ impl Render for AudiobookDock {
                 .items_center()
                 .gap(px(SPACE_SM))
                 .py(px(SPACE_SM));
-            // The page replaces the library's top bar; it only holds Back, which phones have natively.
-            let bar = (!ui_components::has_native_back_button()).then(|| ui_components::ruled_topbar(theme).child(ui_components::back_button("now-playing-back").on_click(cx.listener(|_, _, _, cx| cx.emit(DockAction::Collapse)))));
-            return ui_components::full_size_column().children(bar).child(page.child(region).child(panel.child(gestures::seek_swipe_capture(cx)))).into_any_element();
+            // Back shares the cover's vertical space instead of reserving a full bar.
+            let back = (!ui_components::has_native_back_button()).then(|| {
+                div().absolute().top_0().left_0().occlude().child(ui_components::back_button("now-playing-back").bg(theme.page_bg).on_click(cx.listener(|_, _, _, cx| cx.emit(DockAction::Collapse))))
+            });
+            return ui_components::full_size_column().relative().child(page.child(region).child(panel.child(gestures::seek_swipe_capture(cx)))).children(back).into_any_element();
         }
 
         let chapter_time = format!("{} / {}", super::format_time(display_position), super::format_time(chapter_duration));

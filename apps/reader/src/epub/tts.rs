@@ -2,7 +2,7 @@
 mod tests {
     use gpui::{TestAppContext, px, size};
     use html_view_gpui::HtmlView;
-    use reader_speech::{FIRST_CHUNK_CHARS, next_chunk_with_language};
+    use reader_speech::{MAX_CHUNK_CHARS, next_chunk_with_language};
     use skrift_column_paginator::{RendererInitialConfig, ResourceProvider};
     use std::{io, sync::Arc};
 
@@ -40,7 +40,7 @@ mod tests {
         let unhighlighted = visual.update(|window, _| window.painted_quads().into_iter().map(|quad| quad.bounds).collect::<Vec<_>>());
         let (mut session, marker, revision) = view.update(visual, |view, cx| {
             let mut session = view.reading_session(|_| true).unwrap();
-            let (text, marker, next_cursor) = view.reading_chunk(&mut session, 1, 0, FIRST_CHUNK_CHARS, |text| next_chunk_with_language(text, 0, FIRST_CHUNK_CHARS, "en")).unwrap();
+            let (text, marker, next_cursor) = view.reading_chunk(&mut session, 1, 0, MAX_CHUNK_CHARS, |text| next_chunk_with_language(text, 0, MAX_CHUNK_CHARS, "en")).unwrap();
             assert_eq!(text, "A café starts this passage.");
             assert!(next_cursor.is_some(), "the passage must extend beyond the opening chunk");
             let revision = view.navigation_revision();

@@ -190,7 +190,8 @@ jobs:
           if-no-files-found: ignore
       - name: Stage runtime assets
         run: |
-          python3 apps/reader/crates/speech/prepare.py --voice all --dest "target/${{ matrix.target }}/release/tts"
+          python3 -m pip install onnx==1.20.1
+          python3 apps/reader/crates/speech/prepare.py --voice all --dest "target/${{ matrix.target }}/release/tts" --window-alba
           python3 shared/pdfium/prepare.py --target "${{ matrix.target }}" --dest "target/${{ matrix.target }}/release/pdfium" --offline
       - name: Package and verify architecture bundle
         run: |

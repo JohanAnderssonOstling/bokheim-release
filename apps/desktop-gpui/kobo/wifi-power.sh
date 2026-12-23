@@ -92,11 +92,14 @@ stop_bluetooth() {
     fi
     attach_pids=''
     for service_pid in $(pidof rtk_hciattach 2>/dev/null || true); do
-        if tr '\000' '\n' < "/proc/$service_pid/cmdline" 2>/dev/null | grep -Fxq /dev/ttymxc1; then
+        if tr '\000' '\n' < "/proc/$service_pid/cmdline" 2>/dev/null | grep -Exq '(/dev/)?ttymxc1'; then
             attach_pids="$attach_pids $service_pid"
         fi
     done
     stop_processes "$attach_pids"
+    if loaded sdio_bt_pwr; then
+        rmmod sdio_bt_pwr
+    fi
 }
 case "${1:-}" in
     on|radio-on)

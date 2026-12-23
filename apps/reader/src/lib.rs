@@ -57,7 +57,6 @@ gpui::actions!(
         ToggleToc,
         RevealReaderChrome,
         ToggleNotes,
-        ToggleTts,
         FocusReaderSearch,
         ToggleSearch,
         OpenReaderSettings,

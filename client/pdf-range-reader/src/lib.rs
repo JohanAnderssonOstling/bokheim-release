@@ -8,7 +8,6 @@ use memchr::memmem;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Seek, SeekFrom},
-    time::Instant,
 };
 
 const MAX_OBJECT: usize = 16 * 1024 * 1024;
@@ -16,16 +15,6 @@ const MAX_RETAINED: usize = 64 * 1024 * 1024;
 const MAX_OBJECTS: usize = 100_000;
 const OFFSET_RECOVERY_RADIUS: u64 = 65536;
 const MAX_OFFSET_SEARCHES: usize = 64;
-
-fn profile_start() -> Option<Instant> {
-    log::log_enabled!(target: "library_pdf_profile", log::Level::Debug).then(Instant::now)
-}
-
-fn profile_phase(stage: &str, started: Option<Instant>) {
-    if let Some(started) = started {
-        log::debug!(target: "library_pdf_profile", "{{\"event\":\"pdf_sparse_phase\",\"stage\":\"{stage}\",\"elapsed_ns\":{}}}", started.elapsed().as_nanos());
-    }
-}
 
 /// Materialize first-page resources for conservative embedded-cover extraction.
 /// Existing object and retained-byte limits also bound image streams.
@@ -228,15 +217,9 @@ impl Source<'_> {
             return Err("PDF range exceeds inspection limit".into());
         }
         let count = (count as u64).min(self.length - offset) as usize;
-        let started = profile_start();
-        let result = self.reader.seek(SeekFrom::Start(self.base + offset));
-        profile_phase("seek", started);
-        result?;
+        self.reader.seek(SeekFrom::Start(self.base + offset))?;
         let mut bytes = vec![0; count];
-        let started = profile_start();
-        let result = self.reader.read_exact(&mut bytes);
-        profile_phase("read", started);
-        result?;
+        self.reader.read_exact(&mut bytes)?;
         Ok(bytes)
     }
     fn remember(&mut self, id: ObjectId, object: Object, cost: usize) -> MetadataResult<Object> {
@@ -281,13 +264,8 @@ impl Source<'_> {
                     let Object::Stream(mut stream) = self.object((container, 0))? else {
                         return Err("PDF object container is not a stream".into());
                     };
-                    let started = profile_start();
-                    let result = stream.decompress_with_limit(MAX_OBJECT);
-                    profile_phase("object_stream_decompress", started);
-                    result?;
-                    let started = profile_start();
+                    stream.decompress_with_limit(MAX_OBJECT)?;
                     let offsets = IndexedObjectStream::index(&stream)?;
-                    profile_phase("object_stream_index", started);
                     if let Some(offsets) = offsets {
                         let indexed = IndexedObjectStream { stream, offsets };
                         let cost = indexed.stream.content.len().checked_add(indexed.offsets.len() * std::mem::size_of::<(u32, usize)>()).ok_or("PDF object stream size overflow")?;
@@ -454,7 +432,6 @@ impl Source<'_> {
                     self.document.trailer.set(key.clone(), value.clone());
                 }
             }
-            let started = profile_start();
             if self.document.reference_table.entries.is_empty() {
                 // The newest revision has no entries to compete with yet.
                 self.document.reference_table.entries = xref.entries;
@@ -467,7 +444,6 @@ impl Source<'_> {
                 // Small older revisions only need to fill individual gaps.
                 self.document.reference_table.merge(xref);
             }
-            profile_phase("xref_merge", started);
             if self.document.reference_table.entries.len() > MAX_OBJECTS {
                 return Err("PDF cross-reference table exceeds inspection limit".into());
             }
@@ -591,12 +567,9 @@ fn object_header(bytes: &[u8], id: ObjectId) -> bool {
 }
 
 fn parse_object(bytes: &[u8], id: ObjectId) -> lopdf::Result<Object> {
-    let started = profile_start();
     let mut document = Document::new();
     document.reference_table.insert(id.0, XrefEntry::Normal { offset: 0, generation: id.1 });
-    let result = Reader { buffer: bytes, document, encryption_state: None, raw_objects: BTreeMap::new(), password: None, strict: false, max_decompressed_size: Some(MAX_OBJECT) }.get_object(id, &mut HashSet::new());
-    profile_phase("indirect_object_parse", started);
-    result
+    Reader { buffer: bytes, document, encryption_state: None, raw_objects: BTreeMap::new(), password: None, strict: false, max_decompressed_size: Some(MAX_OBJECT) }.get_object(id, &mut HashSet::new())
 }
 fn number(word: Option<&[u8]>) -> MetadataResult<u64> {
     Ok(std::str::from_utf8(word.ok_or("missing PDF integer")?)?.parse()?)
@@ -622,7 +595,6 @@ fn table(bytes: &[u8]) -> MetadataResult<(Xref, Dictionary)> {
     let trailer = memmem::find(bytes, b"trailer").ok_or("incomplete PDF trailer")?;
     let mut words = bytes[4..trailer].split(|byte| byte.is_ascii_whitespace()).filter(|word| !word.is_empty());
     let mut entries = Vec::new();
-    let started = profile_start();
     while let Some(first) = words.next() {
         let first = u32::try_from(number(Some(first))?)?;
         let count = u32::try_from(number(words.next())?)?;
@@ -644,7 +616,6 @@ fn table(bytes: &[u8]) -> MetadataResult<(Xref, Dictionary)> {
         }
     }
     let xref = reference_table(entries, XrefType::CrossReferenceTable);
-    profile_phase("xref_table_entries", started);
     let mut dictionary = b"1 0 obj\n".to_vec();
     dictionary.extend_from_slice(&bytes[trailer + 7..]);
     Ok((xref, parse_object(&dictionary, (1, 0))?.as_dict()?.clone()))
@@ -663,13 +634,9 @@ fn stream_references(stream: &Stream) -> MetadataResult<(Xref, Dictionary)> {
     if index.len() % 2 != 0 {
         return Err("invalid PDF cross-reference index".into());
     }
-    let started = profile_start();
-    let bytes = stream.decompressed_content_with_limit(MAX_OBJECT);
-    profile_phase("xref_stream_decompress", started);
-    let bytes = bytes?;
+    let bytes = stream.decompressed_content_with_limit(MAX_OBJECT)?;
     let mut position = 0;
     let mut entries = Vec::new();
-    let started = profile_start();
     for pair in index.as_chunks::<2>().0 {
         let first = u32::try_from(pair[0].as_i64()?)?;
         let count = u32::try_from(pair[1].as_i64()?)?;
@@ -697,7 +664,6 @@ fn stream_references(stream: &Stream) -> MetadataResult<(Xref, Dictionary)> {
         }
     }
     let xref = reference_table(entries, XrefType::CrossReferenceStream);
-    profile_phase("xref_stream_entries", started);
     Ok((xref, stream.dict.clone()))
 }
 

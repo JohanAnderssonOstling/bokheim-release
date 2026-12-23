@@ -6,7 +6,6 @@ publish = false
 
 [dependencies]
 protobuf-wire = { path = "../protobuf-wire" }
-content-address = { path = "../content-address" }
 prost = "0.14.4"
 serde = { version = "1", features = ["derive"] }
 uuid = "1"

@@ -25,11 +25,15 @@ on Windows:
 ```sh
 python shared/pdfium/prepare.py --target x86_64-pc-windows-msvc
 cargo desktop --release --timings
-python apps/reader/crates/speech/prepare.py --voice all --dest target/release/tts
+python -m pip install onnx==1.20.1
+python apps/reader/crates/speech/prepare.py --voice all --dest target/release/tts --window-alba
 ```
 
 Native speech libraries are handled by `sherpa-onnx-sys`; set
 `SHERPA_ONNX_LIB_DIR` when using prepared libraries, as the release workflows do.
+Alba's decoder processes overlapping audio sections to limit temporary RAM.
+Minimal-runtime builds apply this change during ORT conversion. Full-runtime
+builds use `--window-alba`; Python and ONNX are only needed when preparing assets.
 On macOS, substitute the macOS target when preparing PDFium and add the same
 `--target` to Cargo. With an explicit target, stage voices under
 `target/<target>/release/tts` instead. To run an unpackaged macOS executable,
@@ -50,3 +54,10 @@ isolated library directory. Prepare those environments, then run
 Do not use the combined alias for Linux releases: it would merge their native
 library environments. Both executables and packaged libraries retain the glibc
 2.17 compatibility checks.
+
+Kobo supports audiobook playback through Bluetooth headphones or speakers.
+The package uses the firmware's BlueALSA service and `aplay`.
+Read aloud is not available on Kobo.
+
+Local builds use `release-dev` and at most 13 jobs by default. Set
+`KOBO_BUILD_PROFILE=release` for a release package.

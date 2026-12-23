@@ -37,6 +37,15 @@ impl LibraryEvents {
         self.0.lock().expect("library update state").held_catalog_books.contains(&book)
     }
 
+    /// Refresh source membership after confirming a live library placement.
+    pub fn set_catalog_book_held(&self, book: CardKey, held: bool) {
+        let mut state = self.0.lock().expect("library update state");
+        let changed = if held { state.held_catalog_books.insert(book) } else { state.held_catalog_books.remove(&book) };
+        if changed {
+            state.send(LibraryUpdate::CatalogImportsChanged);
+        }
+    }
+
     pub fn finish_catalog_import(&self, book: CardKey, imported: bool) {
         let mut state = self.0.lock().expect("library update state");
         if imported {

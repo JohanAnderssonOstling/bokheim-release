@@ -1,6 +1,6 @@
 use ::wire::typed as wire;
 use account_contract::{
-    AccountSnapshotResponse, AuthResponse, EmailRequest, EmailVerificationRequest, OtherSessionsRevocationResponse, PasswordCredentials, RefreshRequest, ResetPasswordRequest, SessionRevocation, SessionSummary, StorageUsage,
+    AccountSnapshotResponse, AuthResponse, EmailRequest, EmailVerificationRequest, PasswordCredentials, RefreshRequest, ResetPasswordRequest, StorageUsage,
 };
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -109,7 +109,7 @@ async fn public_registration_verification_and_reset_are_end_to_end_safe() {
     assert_eq!(post(&app, "/api/auth/verify-email", &verification_request, None).await.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(post(&app, "/api/auth/register", &registration, None).await.status(), StatusCode::ACCEPTED);
     assert!(accounts.claim_email("registration-test").await.unwrap().is_none());
-    assert_eq!(app.clone().oneshot(accepted(Request::get("/api/auth/me")).header(header::AUTHORIZATION, format!("Bearer {}", verified.token)).body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(app.clone().oneshot(accepted(Request::get("/api/account/snapshot")).header(header::AUTHORIZATION, format!("Bearer {}", verified.token)).body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::OK);
 
     // A six-digit PIN has intentionally low entropy, so attempts are also
     // persistently bounded by normalized email address, independent of IP.
@@ -139,43 +139,12 @@ async fn public_registration_verification_and_reset_are_end_to_end_safe() {
 
     // Reset is single-use and revokes every pre-reset session.
     assert_eq!(post(&app, "/api/auth/reset-password", &reset_request, None).await.status(), StatusCode::UNAUTHORIZED);
-    let old_session = app.clone().oneshot(Request::builder().uri("/api/auth/me").header(header::AUTHORIZATION, format!("Bearer {}", verified.token)).body(Body::empty()).unwrap()).await.unwrap();
+    let old_session = app.clone().oneshot(Request::builder().uri("/api/account/snapshot").header(header::AUTHORIZATION, format!("Bearer {}", verified.token)).body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(old_session.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(post(&app, "/api/auth/refresh", &RefreshRequest { refresh_token: verified.refresh_token.clone() }, None).await.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(post(&app, "/api/auth/login", &PasswordCredentials { email: email.clone(), password: original_password.to_owned() }, None).await.status(), StatusCode::UNAUTHORIZED);
     let valid_login = PasswordCredentials { email: email.clone(), password: new_password.to_owned() };
-
-    let current = auth_response(post(&app, "/api/auth/login", &valid_login, None).await).await;
-    let other = auth_response(post(&app, "/api/auth/login", &valid_login, None).await).await;
-    let sessions_response = app.clone().oneshot(accepted(Request::get("/api/auth/sessions")).header(header::AUTHORIZATION, format!("Bearer {}", current.token)).body(Body::empty()).unwrap()).await.unwrap();
-    let sessions: Vec<SessionSummary> = response_body(sessions_response).await;
-    assert_eq!(sessions.len(), 2);
-    let current_session = sessions.iter().find(|session| session.current).unwrap();
-    let other_session = sessions.iter().find(|session| !session.current).unwrap();
-    assert_eq!(app.clone().oneshot(accepted(Request::get("/api/auth/me")).header(header::AUTHORIZATION, format!("Bearer {}", other.token)).body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::OK);
-
-    let revoked: SessionRevocation = response_body(
-        app.clone().oneshot(accepted(Request::delete(format!("/api/auth/sessions/{}", other_session.session_id))).header(header::AUTHORIZATION, format!("Bearer {}", current.token)).body(Body::empty()).unwrap()).await.unwrap(),
-    )
-    .await;
-    assert!(revoked.revoked);
-    assert!(!revoked.signed_out);
-    assert_eq!(app.clone().oneshot(Request::get("/api/auth/me").header(header::AUTHORIZATION, format!("Bearer {}", other.token)).body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
-
-    let third = auth_response(post(&app, "/api/auth/login", &valid_login, None).await).await;
-    assert_eq!(app.clone().oneshot(accepted(Request::get("/api/auth/me")).header(header::AUTHORIZATION, format!("Bearer {}", third.token)).body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::OK);
-    let others: OtherSessionsRevocationResponse =
-        response_body(app.clone().oneshot(accepted(Request::delete("/api/auth/sessions")).header(header::AUTHORIZATION, format!("Bearer {}", current.token)).body(Body::empty()).unwrap()).await.unwrap()).await;
-    assert_eq!(others.revoked, 1);
-    assert_eq!(app.clone().oneshot(Request::get("/api/auth/me").header(header::AUTHORIZATION, format!("Bearer {}", third.token)).body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(app.clone().oneshot(accepted(Request::get("/api/auth/me")).header(header::AUTHORIZATION, format!("Bearer {}", current.token)).body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::OK);
-
-    let signed_out: SessionRevocation = response_body(
-        app.clone().oneshot(accepted(Request::delete(format!("/api/auth/sessions/{}", current_session.session_id))).header(header::AUTHORIZATION, format!("Bearer {}", current.token)).body(Body::empty()).unwrap()).await.unwrap(),
-    )
-    .await;
-    assert!(signed_out.signed_out);
-    assert_eq!(app.clone().oneshot(Request::get("/api/auth/me").header(header::AUTHORIZATION, format!("Bearer {}", current.token)).body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(post(&app, "/api/auth/login", &valid_login, None).await.status(), StatusCode::OK);
 
     let configured_email = format!("configured-{unique}@example.com");
     let configured = accounts.ensure_configured_user(&configured_email, original_password).await.unwrap();

@@ -549,10 +549,9 @@ impl FolderActions {
         if can_evict && actions.read(cx).ui.backend().can_remove_downloads() {
             let (actions, targets) = (actions.clone(), targets.clone());
             result.push(
-                SelectionAction::new("remove-download", if cfg!(target_arch = "wasm32") { text!(browse::remove_local_copy) } else { text!(browse::remove_download) }, IconName::HardDrive, move |_, cx| {
-                    actions.update(cx, |actions, cx| actions.evict_downloads(targets.clone(), cx))
-                })
-                .disabled(moving_blocked),
+                SelectionAction::new("remove-download", text!(browse::remove_download), IconName::HardDrive, move |_, cx| actions.update(cx, |actions, cx| actions.evict_downloads(targets.clone(), cx)))
+                    .with_tooltip(text!(browse::remove_local_download))
+                    .disabled(moving_blocked),
             );
         }
         result.push(

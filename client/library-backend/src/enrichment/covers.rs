@@ -26,16 +26,17 @@ impl LibraryResources {
 
     pub(crate) async fn fill_cover(&self, hash: BookId) -> EnrichmentResult<()> {
         let Some((record, body)) = self.database.query(move |database| database.enrichment_cover_input(&hash)).await? else { return Ok(()) };
-        if !self.storage.thumbnail_exists(&hash).await? {
-            if let Some(record) = record {
-                if let Some(bytes) = self.cover_client.book_cover(&record).await? {
-                    let versions = cover(&*self.cpu, bytes).await.map_err(|error| error.to_string())?;
-                    self.storage.write_thumbnail(&hash, versions, false).await?;
-                }
+        if self.storage.thumbnail_exists(&hash).await? {
+            self.database.run(move |database| database.record_covers_ready(&[hash])).await?;
+            return Ok(());
+        }
+        if let Some(record) = record {
+            if let Some(bytes) = self.cover_client.book_cover(&record).await? {
+                let thumbnail = cover(&*self.cpu, bytes).await.map_err(|error| error.to_string())?;
+                return self.store_cover(hash, thumbnail, false).await;
             }
         }
-        let has_cover = self.storage.thumbnail_exists(&hash).await?;
-        self.database.run(move |database| database.complete_enrichment_cover(&hash, body.as_deref(), has_cover)).await?;
+        self.database.run(move |database| database.complete_enrichment_without_cover(&hash, body.as_deref())).await?;
         Ok(())
     }
 }

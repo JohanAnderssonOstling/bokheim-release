@@ -179,8 +179,13 @@ impl WifiPanel {
     }
 
     pub(super) fn icon(&self) -> &'static str {
-        // Connection progress lives in the selected row; the bar stays still.
-        if self.snapshot.phase == Phase::Off { "icons/wifi-off.svg" } else { "icons/wifi.svg" }
+        // Connection progress lives in the selected row; the bar stays still
+        // until a connection is established.
+        match self.snapshot.phase {
+            Phase::Off => "icons/wifi-off.svg",
+            Phase::Connected => "icons/wifi.svg",
+            Phase::Disconnected | Phase::Connecting | Phase::ObtainingAddress => "icons/wifi-disconnected.svg",
+        }
     }
 
     fn unavailable(&self) -> bool {

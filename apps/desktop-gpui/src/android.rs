@@ -114,6 +114,13 @@ fn run_android(app: AndroidApp) -> Result<(), StartupError> {
     let speech_refs = Arc::new((speech_class, speech_context));
     let model_refs = speech_refs.clone();
     let model_vm = speech_vm.clone();
+    let downloads = model_vm
+        .attach_current_thread(|env| {
+            let directory = env.call_static_method(&model_refs.0, jni::jni_str!("speechDownloadDirectory"), jni::jni_sig!("(Landroid/content/Context;)Ljava/lang/String;"), &[jni::objects::JValue::Object(model_refs.1.as_ref())])?.l()?;
+            env.cast_local::<JString>(directory)?.try_to_string(env)
+        })
+        .map_err(OperationError::operation)?;
+    reader_speech::set_download_directory(downloads.into());
     reader_speech::set_model_preparer(move |voice| {
         model_vm
             .attach_current_thread(|env| {
@@ -213,7 +220,6 @@ fn run_android(app: AndroidApp) -> Result<(), StartupError> {
             previous(info);
         }));
     });
-    log::info!("Bokheim Android entry point started");
 
     embedded_browser::configure(data_dir.join("browser"));
     let update_vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
@@ -269,15 +275,12 @@ fn run_android(app: AndroidApp) -> Result<(), StartupError> {
             }
         }
     })?;
-    log::info!("initializing backend in {}", data_dir.display());
     let backend_context = BackendLaunch::initialize(AppDataLocation::native_path(data_dir)).map_err(|error| {
         log::error!("failed_to_initialize_android_app_data_directory: {error}");
         text!(startup::failed_to_initialize_android_app_data_directory).to_owned()
     })?;
     let backend_context = backend_context.with_library_storage(library_root.into());
-    log::info!("backend context initialized");
 
-    log::info!("constructing GPUI application");
     // Start the UI with bundled fonts. Device font I/O and registration run
     // in the background after the application window has been installed.
     let platform = AndroidPlatform::new_with_options(
@@ -285,7 +288,6 @@ fn run_android(app: AndroidApp) -> Result<(), StartupError> {
         AndroidPlatformOptions { load_system_fonts: false, system_font_fallback: "Noto Sans".into(), cache_gpu_pipelines, graphics_backends: force_opengl.then_some(gpui_android::wgpu::Backends::GL) },
     );
     let application = gpui::Application::with_platform(Rc::new(platform)).with_assets(ui_components::Assets);
-    log::info!("running GPUI application");
     let font_assets = app.asset_manager();
     application.run(move |cx| {
         ui_components::configure_bundled_font_source(
@@ -304,7 +306,6 @@ fn run_android(app: AndroidApp) -> Result<(), StartupError> {
             cx.set_global(gpui::SystemFontFamilies(vec!["NV Garamond".into(), "Raleway".into(), "Bodoni Moda".into()]));
         }
         cx.set_global(browser_ui::AndroidStoragePolicy { all_files_access_available: false, all_files_access_granted: false });
-        log::info!("opening shared Bokheim UI");
         // The browser opens the selected library. Keep other library opens and
         // account work from competing with its first listing for the global lock.
         let initial_content = browser_ui::android_startup::wait_for_initial_content(cx);
@@ -345,7 +346,6 @@ fn run_android(app: AndroidApp) -> Result<(), StartupError> {
                 .detach();
             }
         }
-        log::info!("shared Bokheim UI opened");
     });
     Ok(())
 }

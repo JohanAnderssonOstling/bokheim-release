@@ -18,6 +18,7 @@ html-fonts = { path = "../../../HtmlEngine/adapters/html-fonts" }
 html-style-model = { package = "skrift-style-model", path = "../../../HtmlEngine/crates/html-style-model" }
 ui-text = { path = "../ui-text" }
 book-model = { path = "../../shared/book-model", default-features = false }
+thumbnail-contract = { path = "../../shared/thumbnail-contract" }
 kobo-profile = { path = "../../client/platforms/kobo/crates/profile", optional = true }
 log = "0.4"
 base64 = "0.22"

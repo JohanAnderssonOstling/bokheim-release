@@ -50,15 +50,19 @@ impl AudioCache {
         if !chunks.last().is_some_and(|chunk| chunk.last) {
             return;
         }
+        // Alba's inference buffers need more RAM than its completed audio.
+        // Keep a short replay window to leave room for active synthesis.
+        let (max_duration, max_bytes) =
+            if matches!(key.voice, NarrationVoice::Alba | NarrationVoice::Model(_)) { (self.max_duration.min(Duration::from_secs(30)), self.max_bytes.min(4 * 1024 * 1024)) } else { (self.max_duration, self.max_bytes) };
         let duration: Duration = chunks.iter().map(|chunk| Duration::from_secs_f64(chunk.samples.len() as f64 / f64::from(chunk.rate.get()))).sum();
         let bytes = chunks.iter().map(|chunk| chunk.samples.len() * size_of::<f32>()).sum::<usize>() + key.text.len();
         // An unusually large passage must not evict the entire useful cache.
-        if duration > self.max_duration || bytes > self.max_bytes {
+        if duration > max_duration || bytes > max_bytes {
             return;
         }
         self.entries.retain(|entry| entry.key != key);
         let (mut total_duration, mut total_bytes) = self.entries.iter().fold((duration, bytes), |(duration, bytes), entry| (duration + entry.duration, bytes + entry.bytes));
-        while total_duration > self.max_duration || total_bytes > self.max_bytes {
+        while total_duration > max_duration || total_bytes > max_bytes {
             let old = self.entries.pop_front().expect("nonempty cache exceeds budget");
             total_duration -= old.duration;
             total_bytes -= old.bytes;

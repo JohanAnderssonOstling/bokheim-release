@@ -6,9 +6,15 @@ mod chunks;
 pub mod device;
 mod protocol;
 pub use reader_types::NarrationVoice;
+mod catalogue;
+#[cfg(not(target_arch = "wasm32"))]
+mod downloads;
 mod voices;
+pub use catalogue::{CatalogVoice, find_model, model_catalogue};
+#[cfg(not(target_arch = "wasm32"))]
+pub use downloads::{download_model, downloaded_directory, is_model_installed, set_download_directory};
 
-pub use chunks::{FIRST_CHUNK_CHARS, MAX_CHUNK_CHARS, next_chunk, next_chunk_with_language, next_chunk_with_limit};
+pub use chunks::{MAX_CHUNK_CHARS, next_chunk, next_chunk_with_language, next_chunk_with_limit};
 #[cfg(not(target_arch = "wasm32"))]
 pub use device::device_voices;
 pub use protocol::{MediaMetadata, SpeechChunk, SpeechEvent, SpeechFailure, SpeechSettings};

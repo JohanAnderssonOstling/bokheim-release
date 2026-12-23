@@ -128,10 +128,8 @@ async fn listen(mut listener: transport::Listener, activations: async_channel::S
                 Ok(stream) => {
                     let activations = activations.clone();
                     tokio::spawn(async move {
-                        match timeout(MESSAGE_TIMEOUT, receive_activation(stream, &activations)).await {
-                            Ok(Ok(())) => {}
-                            Ok(Err(error)) => log::warn!("could not receive desktop activation: {error}"),
-                            Err(_) => log::warn!("desktop activation connection timed out"),
+                        if let Ok(Err(error)) = timeout(MESSAGE_TIMEOUT, receive_activation(stream, &activations)).await {
+                            log::warn!("could not receive desktop activation: {error}");
                         }
                     });
                 }

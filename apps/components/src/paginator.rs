@@ -1,7 +1,6 @@
 //! Browser presentation policies for the reusable paginator.
 use crate::{
-    BOOK_CARD_PADDING, BOOK_COVER_ASPECT_RATIO, BOOK_GRID_BOOK_GAP, COMPACT_HIERARCHY_ITEM_ROW_GAP, CONTENT_INSET, SECTION_CARD_COVER_WIDTH, SECTION_CARD_HEADING_PADDING_REM, SECTION_CARD_SUBJECT_ROW_HEIGHT_REM, SECTION_CARD_VISIBLE_ROWS,
-    SHELF_ROW_WIDTH_REM, SPACE_MD,
+    BOOK_CARD_PADDING, BOOK_COVER_ASPECT_RATIO, BOOK_GRID_BOOK_GAP, CONTENT_INSET, SECTION_CARD_COVER_WIDTH, SECTION_CARD_HEADING_PADDING_REM, SECTION_CARD_SUBJECT_ROW_HEIGHT_REM, SECTION_CARD_VISIBLE_ROWS, SHELF_ROW_WIDTH_REM, SPACE_MD,
 };
 use app_preferences::CoverText;
 use gpui::rems;
@@ -38,7 +37,7 @@ pub fn book_card_policy(cover_text: CoverText, shelf: bool) -> PaginatorGroupPol
     PaginatorGroupPolicy::new(width, sizing, gap).with_gap(gap).with_maximum_width(maximum_width).flush_edges()
 }
 
-pub fn book_shelf_height(cover_text: CoverText, rem_size: Pixels) -> Pixels {
+fn book_shelf_height(cover_text: CoverText, rem_size: Pixels) -> Pixels {
     let (text_height, text_gap) = text_block_height(cover_text);
     PaginatorSizing::pixels(px(SECTION_CARD_COVER_WIDTH / BOOK_COVER_ASPECT_RATIO + text_gap)).with_rems(Rems(text_height)).with_padding(px(BOOK_CARD_PADDING)).height(px(SECTION_CARD_COVER_WIDTH + BOOK_CARD_PADDING * 2.0), rem_size)
 }
@@ -93,14 +92,18 @@ pub fn notebook_result_policy() -> PaginatorGroupPolicy {
     let width = PaginatorWidthPolicy::new(rems(18.0));
     PaginatorGroupPolicy::new(width, PaginatorSizing::rems(rems(NOTEBOOK_ROW_HEIGHT_REM)), px(0.0)).with_maximum_width(width).flush_edges().pack_start()
 }
-pub fn notebook_book_policy() -> PaginatorGroupPolicy {
-    PaginatorGroupPolicy::new(PaginatorWidthPolicy::new(rems(SHELF_ROW_WIDTH_REM)), PaginatorSizing::rems(rems(NOTEBOOK_ROW_HEIGHT_REM)), px(0.0)).flush_edges()
+const NOTEBOOK_EXCERPT_WIDTH_CH: f32 = 22.0;
+/// A cell holding that many characters of excerpt text, plus the card's padding.
+pub fn notebook_text_cell_width(window: &gpui::Window) -> Pixels {
+    crate::width_in_ch(NOTEBOOK_EXCERPT_WIDTH_CH * crate::TEXT_XS, window) + px(crate::SPACE_MD * 2.0)
 }
 
-pub fn browse_chip_policy() -> PaginatorGroupPolicy {
-    PaginatorGroupPolicy::new(PaginatorWidthPolicy::pixels(px(1.0)), PaginatorSizing::rems(rems(crate::COMPACT_HIERARCHY_ITEM_HEIGHT_REM)), px(COMPACT_HIERARCHY_ITEM_ROW_GAP))
-        .with_gap(px(COMPACT_HIERARCHY_ITEM_ROW_GAP))
-        .intrinsic()
-        .flush_edges()
-        .with_edge_inset(px(BOOK_CARD_PADDING))
+/// Text excerpts are narrow columns that are as tall as their lines.
+pub fn notebook_text_result_policy(width: Pixels) -> PaginatorGroupPolicy {
+    let width = PaginatorWidthPolicy::pixels(width);
+    // Loaded excerpts are measured; this height stands in until then.
+    PaginatorGroupPolicy::new(width, PaginatorSizing::rems(rems(6.0)), px(0.0)).with_maximum_width(width).flush_edges().pack_start()
+}
+pub fn notebook_book_policy() -> PaginatorGroupPolicy {
+    PaginatorGroupPolicy::new(PaginatorWidthPolicy::new(rems(SHELF_ROW_WIDTH_REM)), PaginatorSizing::rems(rems(NOTEBOOK_ROW_HEIGHT_REM)), px(0.0)).flush_edges()
 }

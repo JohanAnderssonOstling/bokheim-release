@@ -17,8 +17,9 @@ pub(crate) struct BrowseOptions {
 
 impl BrowseOptions {
     pub fn from_query(query: &LibraryBrowseQuery) -> Self {
+        let file_types = if query.file_types.is_empty() || query.file_types.contains(&LibraryFileTypeFilter::All) { 0 } else { query.file_types.iter().fold(0, |mask, filter| mask | file_type_query_value(*filter)) };
         if matches!(query.location, BrowseLocation::Home(_)) {
-            return Self::default();
+            return Self { file_types, ..Self::default() };
         }
         if matches!(query.location, BrowseLocation::Notebook | BrowseLocation::TextSearch) {
             let search = if matches!(query.location, BrowseLocation::TextSearch) { query.search.trim().to_owned() } else { book_model::normalize_search_text(&query.search) };
@@ -28,7 +29,7 @@ impl BrowseOptions {
             // FTS normalizes both sides with its own tokenizer. NFKD here
             // would change scripts such as Hangul without changing the index.
             search: book_model::normalize_search_text(&query.search),
-            file_types: if query.file_types.is_empty() || query.file_types.contains(&LibraryFileTypeFilter::All) { 0 } else { query.file_types.iter().fold(0, |mask, filter| mask | file_type_query_value(*filter)) },
+            file_types,
             languages: {
                 let mut languages = query.languages.iter().map(|language| base_language(language)).filter(|language| !language.is_empty()).collect::<Vec<_>>();
                 languages.sort();

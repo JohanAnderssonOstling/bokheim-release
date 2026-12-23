@@ -1,11 +1,11 @@
 //! Annotation sizing, note inputs and passage presentation.
 use crate as components;
 use book_model::{Annotation, RecurringScope};
+use components::{Button, SPACE_XS};
 use gpui::prelude::*;
 use gpui::{Context, Div, Window, div, rems};
 use gpui_component::input::{Input, InputState};
 use ui_text::text;
-use components::{Button, SPACE_XS};
 
 /// Width shared by reader popups and notebook annotation overlays.
 pub const ANNOTATION_EDITOR_WIDTH_REM: f32 = 22.5;

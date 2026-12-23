@@ -1,4 +1,5 @@
 //! One adjusted JPEG per catalog cover.
+use book_model::BookFormat;
 use std::{
     fs,
     io::{Cursor, ErrorKind},
@@ -28,13 +29,11 @@ impl<'a> CoverAssets<'a> {
     }
 
     pub fn store_image(&self, bytes: &[u8]) -> Result<(), String> {
-        let format = image::guess_format(bytes).map_err(|error| error.to_string())?;
-        let decoded = thumbnail::decode_cover_image(bytes, format).map_err(|error| error.to_string())?;
-        self.store(thumbnail::thumbnail_from_image(&decoded).map_err(|error| error.to_string())?)
+        self.store(thumbnail::thumbnail_from_bytes(bytes).map_err(|error| error.to_string())?)
     }
 
     pub fn extract_book(&self, bytes: &[u8]) -> Result<bool, String> {
-        let cover = thumbnail::generate_thumbnail_with_pdf_renderer("epub", Cursor::new(bytes.to_vec()), thumbnail::render_pdf_cover).map_err(|error| error.to_string())?;
+        let cover = thumbnail::generate_thumbnail(BookFormat::Epub, Cursor::new(bytes.to_vec())).map_err(|error| error.to_string())?;
         let Some(cover) = cover else { return Ok(false) };
         self.store(cover)?;
         Ok(true)

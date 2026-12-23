@@ -5,7 +5,6 @@ use segment_rules::char_class::{is_closing_enclosure, is_sentence_terminal};
 use std::ops::Range;
 
 pub const MAX_CHUNK_CHARS: usize = 400;
-pub const FIRST_CHUNK_CHARS: usize = 120;
 
 impl SpeechChunk {
     /// Select speech from a bounded source window, then let the source resolve
@@ -24,8 +23,7 @@ pub fn next_chunk(text: &str, start: usize) -> Option<Range<usize>> {
     next_chunk_with_limit(text, start, MAX_CHUNK_CHARS)
 }
 
-/// Select a shorter opening chunk without changing source offsets or splitting
-/// a UTF-8 character. Later chunks use the normal sentence/word limit.
+/// Select a chunk with a custom limit without splitting a UTF-8 character.
 pub fn next_chunk_with_limit(text: &str, start: usize, max_chars: usize) -> Option<Range<usize>> {
     next_chunk_with_language(text, start, max_chars, "en")
 }
@@ -171,20 +169,5 @@ mod tests {
         }
     }
 
-    #[test]
-    fn shorter_opening_keeps_the_remaining_sentence_and_unicode_intact() {
-        let text = format!("Dr. Smith said {} before leaving.", "ångström ".repeat(60));
-        let first = next_chunk_with_limit(&text, 0, FIRST_CHUNK_CHARS).unwrap();
-        assert!(text[first.clone()].starts_with("Dr. Smith"));
-        assert!(text[first.clone()].chars().count() <= FIRST_CHUNK_CHARS);
-        let second = next_chunk(&text, first.end).unwrap();
-        assert!(text[second.clone()].chars().count() > FIRST_CHUNK_CHARS);
-        let mut recovered = text[first].to_owned();
-        let mut offset = second.start;
-        while let Some(span) = next_chunk(&text, offset) {
-            offset = span.end;
-            recovered.push_str(&text[span]);
-        }
-        assert_eq!(recovered.chars().filter(|c| !c.is_whitespace()).collect::<String>(), text.chars().filter(|c| !c.is_whitespace()).collect::<String>());
-    }
+
 }

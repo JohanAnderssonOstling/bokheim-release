@@ -60,3 +60,13 @@ impl Database {
         })
     }
 }
+
+impl Database {
+    /// A source association can outlive a removed or trashed library book.
+    pub fn catalog_library_book(&self, book: BookId) -> Result<Option<BookId>, DatabaseError> {
+        Ok(self
+            .connection
+            .query_row("SELECT content_hash FROM book WHERE content_hash=?1 AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM book_dir WHERE book_row_id=book.row_id AND deleted_at IS NULL)", [book], |row| row.get(0))
+            .optional()?)
+    }
+}

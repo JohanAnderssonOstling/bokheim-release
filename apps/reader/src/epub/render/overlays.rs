@@ -1,6 +1,6 @@
 //! EPUB annotation, footnote, and image overlays.
 
-use crate::epub::EpubDocument;
+use crate::epub::{EpubDocument, ImageLoad};
 use crate::shell::reader::ReaderView;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, Image, ImageFormat, IntoElement, Window};
@@ -12,7 +12,32 @@ use ui_components as components;
 use ui_text::text;
 
 impl EpubDocument {
-    pub(crate) fn open_image(&mut self, uri: &str, image: &OpenedImage, window: &mut Window, cx: &mut App) {
+    /// Notes that a larger image source is loading, unless the image is only
+    /// being saved. Returns whether a loading panel may follow.
+    pub(crate) fn begin_image_load(&mut self) -> bool {
+        if self.save_opened_image {
+            return false;
+        }
+        self.image_load = ImageLoad::Pending;
+        true
+    }
+
+    /// Shows the loading panel for a load still running after
+    /// `IMAGE_LOADING_DELAY`. Returns whether it appeared.
+    pub(crate) fn show_image_loading(&mut self, cx: &mut App) -> bool {
+        if self.image_load != ImageLoad::Pending {
+            return false;
+        }
+        self.image_backdrop = self.renderer.update(cx, |view, _| view.page_snapshot());
+        self.image_preview = None;
+        self.image_load = ImageLoad::Loading;
+        true
+    }
+
+    pub(crate) fn open_image(&mut self, image: &OpenedImage, window: &mut Window, cx: &mut App) {
+        if std::mem::take(&mut self.image_load) == ImageLoad::Dismissed {
+            return;
+        }
         let save_image = std::mem::take(&mut self.save_opened_image);
         let image = match image {
             OpenedImage::Raster { width, height, rgba } => {
@@ -22,17 +47,18 @@ impl EpubDocument {
             }
             OpenedImage::Svg { bytes } => Image::from_bytes(ImageFormat::Svg, bytes.clone()),
             OpenedImage::Encoded { bytes } => {
-                let extension = uri.rsplit('.').next().unwrap_or_default().split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
-                let format = match extension.as_str() {
-                    "jpg" | "jpeg" => ImageFormat::Jpeg,
-                    "webp" => ImageFormat::Webp,
-                    "gif" => ImageFormat::Gif,
-                    "svg" | "svgz" => ImageFormat::Svg,
-                    "bmp" => ImageFormat::Bmp,
-                    "tif" | "tiff" => ImageFormat::Tiff,
-                    "ico" => ImageFormat::Ico,
-                    "pnm" | "ppm" | "pgm" | "pbm" => ImageFormat::Pnm,
-                    _ => ImageFormat::Png,
+                // URIs need not name the format (queries, extensionless paths);
+                // raster formats have signatures, and the remaining one is SVG.
+                let format = match image::guess_format(bytes) {
+                    Ok(image::ImageFormat::Png) => ImageFormat::Png,
+                    Ok(image::ImageFormat::Jpeg) => ImageFormat::Jpeg,
+                    Ok(image::ImageFormat::WebP) => ImageFormat::Webp,
+                    Ok(image::ImageFormat::Gif) => ImageFormat::Gif,
+                    Ok(image::ImageFormat::Bmp) => ImageFormat::Bmp,
+                    Ok(image::ImageFormat::Tiff) => ImageFormat::Tiff,
+                    Ok(image::ImageFormat::Ico) => ImageFormat::Ico,
+                    Ok(image::ImageFormat::Pnm) => ImageFormat::Pnm,
+                    _ => ImageFormat::Svg,
                 };
                 Image::from_bytes(format, bytes.clone())
             }
@@ -42,7 +68,7 @@ impl EpubDocument {
             return;
         }
         self.image_backdrop = self.renderer.update(cx, |view, _| view.page_snapshot());
-        #[cfg(all(feature = "image-zoom", not(feature = "kobo")))]
+        #[cfg(feature = "image-zoom")]
         self.image_canvas.update(cx, |canvas, _| canvas.camera = Default::default());
         self.image_preview = Some(Arc::new(image));
     }
@@ -63,21 +89,29 @@ impl EpubDocument {
         )
     }
 
-    pub(crate) fn render_image_preview(&self, entity: &Entity<ReaderView>, window: &Window) -> Option<AnyElement> {
-        let image = self.image_preview.clone()?;
+    pub(crate) fn render_image_preview(&self, entity: &Entity<ReaderView>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let close_image = entity.clone();
-        let popup = components::ReaderImagePopup::new(image, window.viewport_size());
-        #[cfg(all(feature = "image-zoom", not(feature = "kobo")))]
+        let close = move |_: &mut Window, cx: &mut App| {
+            close_image.update(cx, |this, cx| {
+                this.document.epub_mut().close_image();
+                cx.notify();
+            })
+        };
+        let Some(image) = self.image_preview.clone() else {
+            return (self.image_load == ImageLoad::Loading).then(|| components::ReaderImageLoading::new(close).into_any_element());
+        };
+        let theme = self.applied_style_overrides.as_ref().and_then(|overrides| overrides.theme);
+        let cache = window.use_keyed_state("reader-image-colors", cx, |_, _| (image.id, None, image.clone()));
+        let display_image = cache.update(cx, |cached, _| {
+            if cached.0 != image.id || cached.1 != theme {
+                let display = theme.and_then(|theme| html_view_gpui::adapt_reader_image(&image, theme)).map(Arc::new).unwrap_or_else(|| image.clone());
+                *cached = (image.id, theme, display);
+            }
+            cached.2.clone()
+        });
+        let popup = components::ReaderImagePopup::new(image, window.safe_viewport_bounds().size).display_image(display_image);
+        #[cfg(feature = "image-zoom")]
         let popup = popup.with_canvas(self.image_canvas.clone());
-        Some(
-            popup
-                .on_dismiss(move |_, cx| {
-                    close_image.update(cx, |this, cx| {
-                        this.document.epub_mut().image_preview = None;
-                        cx.notify();
-                    })
-                })
-                .into_any_element(),
-        )
+        Some(popup.on_dismiss(close).into_any_element())
     }
 }

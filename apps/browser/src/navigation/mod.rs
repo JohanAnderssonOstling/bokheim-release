@@ -1,7 +1,7 @@
 //! Browser navigation, library switching, and route ownership.
 
-use gpui::{SharedString, div};
 use gpui::prelude::*;
+use gpui::{SharedString, div};
 
 mod folder_creation;
 mod libraries;
@@ -12,14 +12,14 @@ mod sidebar;
 
 pub(crate) use libraries::Libraries;
 pub(crate) use route::PageNavigation;
-pub(crate) use sidebar::Sidebar;
 pub use route::{GlobalRoute, LibraryRoute, Route};
 pub use shell::BrowserShell;
+pub(crate) use sidebar::Sidebar;
 
 pub(crate) type Navigate = std::rc::Rc<dyn Fn(Route, &mut gpui::Window, &mut gpui::App)>;
 
 /// The browse views the compact Library tab holds, in menu order.
-pub(crate) const LIBRARY_VIEWS: [LibraryRoute; 6] = [LibraryRoute::Books, LibraryRoute::Folders, LibraryRoute::Subjects, LibraryRoute::Authors, LibraryRoute::Search, LibraryRoute::Notebook];
+pub(crate) const LIBRARY_VIEWS: [LibraryRoute; 7] = [LibraryRoute::Books, LibraryRoute::Folders, LibraryRoute::Subjects, LibraryRoute::Authors, LibraryRoute::Collections, LibraryRoute::Search, LibraryRoute::Notebook];
 
 /// The compact heading names the current location and opens the other views.
 fn library_view_heading(current: LibraryRoute, title: impl Into<SharedString>, theme: ui_components::BrowserTheme) -> gpui::Div {
@@ -35,7 +35,12 @@ fn library_view_heading(current: LibraryRoute, title: impl Into<SharedString>, t
     // The dropdown adds a block wrapper around its trigger. Give that wrapper
     // the heading's full width instead of letting the flex row shrink it to fit.
     let title = div().w_full().min_w_0().child(title);
-    ui_components::mobile_navigation_heading(title, (!ui_components::has_native_back_button()).then(|| ui_components::back_button("mobile-navigation-back").debug_selector(|| "mobile-navigation-back".into()).on_click(|_, window, cx| window.dispatch_action(Box::new(crate::DismissSettings), cx))), theme)
+    ui_components::mobile_navigation_heading(
+        title,
+        (!ui_components::has_native_back_button())
+            .then(|| ui_components::back_button("mobile-navigation-back").debug_selector(|| "mobile-navigation-back".into()).on_click(|_, window, cx| window.dispatch_action(Box::new(crate::DismissSettings), cx))),
+        theme,
+    )
 }
 
 /// The mobile heading at the root of a library page, whether the page shows its
@@ -55,5 +60,10 @@ pub(crate) fn library_heading(route: LibraryRoute, title: impl Into<SharedString
     if LIBRARY_VIEWS.contains(&route) {
         return library_view_heading(route, title, theme);
     }
-    ui_components::mobile_navigation_heading(title, (!ui_components::has_native_back_button()).then(|| ui_components::back_button("mobile-navigation-back").debug_selector(|| "mobile-navigation-back".into()).on_click(|_, window, cx| window.dispatch_action(Box::new(crate::DismissSettings), cx))), theme)
+    ui_components::mobile_navigation_heading(
+        title,
+        (!ui_components::has_native_back_button())
+            .then(|| ui_components::back_button("mobile-navigation-back").debug_selector(|| "mobile-navigation-back".into()).on_click(|_, window, cx| window.dispatch_action(Box::new(crate::DismissSettings), cx))),
+        theme,
+    )
 }

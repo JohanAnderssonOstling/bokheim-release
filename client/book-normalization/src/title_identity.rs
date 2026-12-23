@@ -277,21 +277,69 @@ pub fn normalize_with_filename(metadata: &mut BookDetails, filename: &str) -> Re
         let stem = filename_title_stem(filename, &next.contributors);
         let evidence = filename_evidence(&next, &stem);
         next.title = evidence.title;
-        if next.contributors.iter().filter(|credit| credit.role_code() == book_model::AUTHOR_MARC_RELATOR_CODE).all(|credit| super::filename_identity::unusable_identity(credit.name())) {
+        if !has_usable_author(&next) {
             if let Some(author) = evidence.author {
-                let parts = author.split(',').map(str::trim).collect::<Vec<_>>();
-                let names = if parts.iter().all(|part| part.split_whitespace().count() >= 2) { parts } else { vec![author.as_str()] };
-                let credits = names.into_iter().map(|name| book_model::Contributor::new(name, book_model::AUTHOR_MARC_RELATOR_CODE).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
-                next.contributors.retain(|credit| credit.role_code() != book_model::AUTHOR_MARC_RELATOR_CODE);
-                next.contributors.extend(credits);
+                set_filename_authors(&mut next, &author)?;
             }
         }
         next.book.year = next.book.year.or(evidence.book_year);
         next.subtitle = None;
     }
+    // Metadata without a usable author may still name one in its filename.
+    if !has_usable_author(&next) {
+        if let Some(author) = filename_author(&next.title, original_stem) {
+            set_filename_authors(&mut next, &author)?;
+        }
+    }
     normalize(&mut next)?;
     *metadata = next;
     Ok(())
+}
+
+fn has_usable_author(metadata: &BookDetails) -> bool {
+    metadata.authors().any(|credit| !super::filename_identity::unusable_identity(credit.name()))
+}
+
+/// Replace author credits with a filename's: a comma list of whole names is
+/// several people, and a surname-first name is turned around.
+fn set_filename_authors(metadata: &mut BookDetails, author: &str) -> Result<(), String> {
+    let parts = author.split(',').map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>();
+    let names = if parts.len() >= 2 && parts.iter().all(|part| part.split_whitespace().count() >= 2) { parts.into_iter().map(str::to_owned).collect() } else { vec![book_model::given_name_first(author).unwrap_or_else(|| author.trim().to_owned())] };
+    let credits = names.into_iter().map(|name| book_model::Contributor::new(name, book_model::AUTHOR_MARC_RELATOR_CODE).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
+    metadata.contributors.retain(|credit| credit.role_code() != book_model::AUTHOR_MARC_RELATOR_CODE);
+    metadata.contributors.extend(credits);
+    Ok(())
+}
+
+/// The author a filename states explicitly: `Title -- Author -- Year -- …`,
+/// `Title by Author`, or `Author - Title` / `Title - Author`. Except in the
+/// archive form, the other part must name the book's own title and the author
+/// must look like a person, so a series or publisher is never taken for one.
+fn filename_author(title: &str, stem: &str) -> Option<String> {
+    let fields = stem.split(" -- ").map(str::trim).collect::<Vec<_>>();
+    if fields.len() >= 3 && !fields[1].is_empty() && fields[2].parse::<i32>().is_ok_and(|year| (1450..=2100).contains(&year)) {
+        return Some(fields[1].to_owned());
+    }
+    let key = |value: &str| metadata_contract::matching::bibliographic_match_key(&edition_identity_evidence(value).title);
+    let title = key(title);
+    let names_title = |value: &str| {
+        let value = key(value);
+        !title.is_empty() && (value == title || value.starts_with(&format!("{title} ")))
+    };
+    let person = |value: &str| {
+        let value = value.split(['(', '[']).next().unwrap_or_default().trim();
+        crate::identity_evidence::looks_like_person_name(value).then(|| value.to_owned())
+    };
+    if let Some(by) = stem.to_ascii_lowercase().rfind(" by ").filter(|by| names_title(&stem[..*by])) {
+        return person(&stem[by + 4..]);
+    }
+    let segments = stem.replace(" – ", " - ").replace(" — ", " - ");
+    let segments = segments.split(" - ").map(str::trim).collect::<Vec<_>>();
+    segments.windows(2).find_map(|pair| match (names_title(pair[0]), names_title(pair[1])) {
+        (true, false) => person(pair[1]),
+        (false, true) => person(pair[0]),
+        _ => None,
+    })
 }
 
 /// Populate the ordinary metadata fields before persistence. Explicit subtitles,
@@ -498,6 +546,24 @@ mod tests {
         assert_eq!(metadata.title, "Untitled");
         let narrator = book_model::Contributor::new("Quentin Skinner", book_model::CONTRIBUTOR_MARC_RELATOR_CODE).unwrap();
         assert!(!unusable_title("Quentin Skinner", &[narrator]));
+    }
+
+    #[test]
+    fn books_without_an_author_take_an_explicit_filename_credit() {
+        for (title, filename, expected) in [
+            ("The Hundred-Page Machine Learning Book", "Andriy Burkov - The Hundred-Page Machine Learning Book (2019, Andriy Burkov) - libgen.li.epub", vec!["Andriy Burkov"]),
+            ("Super Founders", "Super Founders - Ali Tamaseb.epub", vec!["Ali Tamaseb"]),
+            ("Tomorrow We Live", "Mosley, Oswald - Tomorrow We Live-Friends of Oswald Mosley (2004).epub", vec!["Oswald Mosley"]),
+            ("A Man for All Markets", "A Man for All Markets From Las Vegas to Wall Street, How I Beat the Dealer and the Market by Edward O. Thorp (z-lib.org).epub", vec!["Edward O. Thorp"]),
+            ("Refactoring UI", "Refactoring UI -- Steve Schoger, Adam Wathan -- 2018 -- d838e6e05a8f009f5fa3c0ee4fd1ecd8 -- Anna’s Archive.epub", vec!["Steve Schoger", "Adam Wathan"]),
+            // A series or publisher beside the title is not a person.
+            ("Guards! Guards!", "Discworld - Guards! Guards!.epub", vec![]),
+            ("Some Title", "Some Title (Penguin Classics).epub", vec![]),
+        ] {
+            let mut metadata = book(title);
+            normalize_with_filename(&mut metadata, filename).unwrap();
+            assert_eq!(metadata.authors().map(|credit| credit.name()).collect::<Vec<_>>(), expected, "{filename}");
+        }
     }
 
 

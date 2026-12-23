@@ -67,13 +67,7 @@ pub(super) fn match_foliate_annotations(incoming: &mut Vec<Annotation>, history:
         }
     }
     let mut slots = matched.iter();
-    incoming.retain(|_| {
-        let keep = slots.next().unwrap().is_ok();
-        if !keep {
-            log::warn!("skipped ambiguous Foliate annotation");
-        }
-        keep
-    });
+    incoming.retain(|_| slots.next().unwrap().is_ok());
     matched.into_iter().filter_map(Result::ok).collect()
 }
 

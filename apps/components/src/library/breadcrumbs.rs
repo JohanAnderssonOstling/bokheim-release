@@ -2,15 +2,12 @@ use crate::{BrowserTheme, CONTENT_INSET, SPACE_XS, TEXT_MD};
 use gpui::prelude::*;
 use gpui::{Div, ElementId, SharedString, Stateful, div, px, rems};
 use gpui_component::{Icon, IconName};
-use ui_text::text;
 
 /// The folder trail in the topbar: the root, then the path, on one line, folded
 /// to the width the topbar leaves it — whole crumbs into one "…", from the
-/// middle out, the current folder never (see [`fold_trail`](crate::fold_trail)).
-/// Names are never cut: a cut name named nothing.
-///
-/// Should even "… › current" not fit, the start is clipped under the topbar's
-/// edge rather than the folder the trail is for.
+/// middle out, the root and the current folder never (see [`fold_trail`](crate::fold_trail)).
+/// Should even "root › … › current" not fit, the current folder's name is
+/// shortened with a trailing "…".
 ///
 /// `labels` are the crumbs' names, root first, for the fold's tooltip.
 /// Crumb padding is the only space in the trail — there is no gap — so the
@@ -22,10 +19,7 @@ pub fn folder_breadcrumb(crumbs: Vec<Stateful<Div>>, labels: Vec<SharedString>, 
         "folder-breadcrumb",
         crumbs,
         move || breadcrumb_separator(theme).into_any_element(),
-        move |folded| {
-            let root_folded = folded.start == 0;
-            breadcrumb_fold("folder-breadcrumb-fold", &labels, folded, theme).when(root_folded, |fold| fold.pl(px(CONTENT_INSET))).into_any_element()
-        },
+        move |folded| breadcrumb_fold("folder-breadcrumb-fold", &labels, folded, theme).into_any_element(),
     )
     .keep_end()
     .w_full()
@@ -41,7 +35,7 @@ pub(crate) fn breadcrumb_separator(theme: BrowserTheme) -> Icon {
 pub(crate) fn breadcrumb_fold(id: impl Into<SharedString>, labels: &[SharedString], folded: std::ops::Range<usize>, theme: BrowserTheme) -> Stateful<Div> {
     let id = id.into();
     let hidden = SharedString::from(labels[folded].iter().map(|label| label.as_ref()).collect::<Vec<&str>>().join(" › "));
-    folder_breadcrumb_item(SharedString::from(format!("{id}-{hidden}")), text!(common::more), true, theme)
+    folder_breadcrumb_item(SharedString::from(format!("{id}-{hidden}")), "…", true, theme)
         .text_color(theme.text_muted)
         .when(!hidden.is_empty(), |fold| fold.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(hidden.clone()).build(window, cx)))
 }
@@ -62,7 +56,7 @@ pub fn folder_breadcrumb_item(id: impl Into<ElementId>, label: impl Into<SharedS
     // One face for the whole trail: the display face at this size read thinner
     // than the interface face beside it, so the current folder looked lighter
     // than its ancestors. Ink against muted carries "current" on its own.
-    div().id(id).flex_none().whitespace_nowrap().text_size(rems(TEXT_MD)).px(px(SPACE_XS)).py(px(SPACE_XS)).text_color(if current { theme.text } else { theme.text_muted }).when(!current, |crumb| crumb.cursor_pointer()).child(label.into())
+    div().id(id).flex_none().truncate().text_size(rems(TEXT_MD)).px(px(SPACE_XS)).py(px(SPACE_XS)).text_color(if current { theme.text } else { theme.text_muted }).when(!current, |crumb| crumb.cursor_pointer()).child(label.into())
 }
 
 /// The first crumb, set on the left edge of the covers below it.

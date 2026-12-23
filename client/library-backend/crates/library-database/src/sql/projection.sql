@@ -45,14 +45,6 @@ WHERE content_hash=:content_hash AND (deleted_at,trash_origin_dir_id) IS NOT (:d
 UPDATE book SET read_pos=:position,read_progress=:progress,read_at=:read_at
 WHERE content_hash=:content_hash AND (read_pos,read_progress,read_at) IS NOT (:position,:progress,:read_at);
 
--- name: projection_cancel_deleted_cover_work !
--- param: content_hash: &SqlParam<'_>
-UPDATE book_transfer SET cover_state=NULL WHERE content_hash=:content_hash AND cover_state='pending';
-
--- name: projection_restore_cover_work !
--- param: arg_1: &SqlParam<'_>
-INSERT INTO book_transfer(content_hash,cover_state) VALUES(:arg_1,'pending') ON CONFLICT(content_hash) DO UPDATE SET cover_state='pending' WHERE cover_state IS NULL;
-
 -- name: projection_clear_deleted_downloads !
 -- param: content_hash: &SqlParam<'_>
 UPDATE book_dir SET is_downloaded=0 WHERE book_row_id=(SELECT row_id FROM book WHERE content_hash=:content_hash) AND is_downloaded!=0;

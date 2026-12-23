@@ -40,15 +40,18 @@ pub fn account_avatar_button(initial: impl Into<SharedString>, build_menu: impl 
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| build_menu(menu.min_w(window.rem_size() * 18.0)))
 }
 
-/// The email stays beside the avatar, truncating to fit narrow headers.
+/// The section title centred like every settings section's; the email
+/// truncates on the left and the avatar sits on the right, in equal slots so
+/// the title stays at the middle.
 pub fn account_header(email: impl Into<SharedString>, trigger: impl IntoElement, theme: BrowserTheme) -> Div {
     crate::row(SPACE_SM)
         .w_full()
         .text_color(theme.text)
         .min_w_0()
         .flex_nowrap()
-        .child(div().flex_1().min_w_0().truncate().text_right().text_size(rems(TEXT_XS)).text_color(theme.text).child(email.into()))
-        .child(div().flex_none().child(trigger))
+        .child(div().flex_1().min_w_0().truncate().text_size(rems(TEXT_XS)).text_color(theme.text).child(email.into()))
+        .child(crate::section_title(text!(account::account)).flex_none())
+        .child(div().flex_1().min_w_0().flex().justify_end().child(trigger))
 }
 
 /// Storage use followed by the account quota.
@@ -99,7 +102,7 @@ pub fn usage_segment_color(index: usize, theme: BrowserTheme) -> Hsla {
 /// The list with no libraries in it. A line of its own rather than an empty
 /// table, which would read as something that failed to load.
 pub fn library_usage_empty(text: impl Into<SharedString>, theme: BrowserTheme) -> Div {
-    div().w_full().py(px(SPACE_SM)).min_h(rems(LIBRARY_NAME_HEIGHT_REM)).flex().items_center().border_t_1().border_color(theme.rule).text_size(rems(TEXT_SM)).text_color(theme.text_muted).child(text.into())
+    div().w_full().py(px(SPACE_SM)).min_h(rems(LIBRARY_NAME_HEIGHT_REM)).flex().items_center().text_size(rems(TEXT_SM)).text_color(theme.text_muted).child(text.into())
 }
 
 /// Vertical rhythm for the storage block: summary, meter, breakdown.
@@ -129,17 +132,17 @@ impl LibraryTableLayout {
         labels
             .into_iter()
             .enumerate()
-            .fold(self.line(theme).py(px(SPACE_XS)), |row, (column, label)| {
+            .fold(self.line().py(px(SPACE_XS)), |row, (column, label)| {
                 let heading = settings_legend(label, theme).min_w_0();
                 row.child(self.cell(column, heading))
             })
             .child(self.cell(4, div()))
     }
-    pub fn row(&self, cells: [Div; 5], theme: BrowserTheme) -> Div {
-        cells.into_iter().enumerate().fold(self.line(theme).py(px(12.0)), |row, (column, cell)| row.child(self.cell(column, cell)))
+    pub fn row(&self, cells: [Div; 5]) -> Div {
+        cells.into_iter().enumerate().fold(self.line().py(px(12.0)), |row, (column, cell)| row.child(self.cell(column, cell)))
     }
-    fn line(&self, theme: BrowserTheme) -> Div {
-        row(self.gap).w_full().border_t_1().border_color(theme.rule)
+    fn line(&self) -> Div {
+        row(self.gap).w_full()
     }
     fn cell(&self, column: usize, cell: Div) -> Div {
         let cell = cell.when(column > 0, |cell| cell.text_center().justify_center());
@@ -182,7 +185,7 @@ pub fn library_failed_files_status(id: impl Into<gpui::ElementId>, count: usize,
 
 /// The library's status, with the failed-files line under it when there is one.
 pub fn library_status_cell(status: Div, failed_files: Option<Stateful<Div>>) -> Div {
-    column(SPACE_XS).min_w_0().items_start().child(status).children(failed_files)
+    column(SPACE_XS).min_w_0().items_center().child(status).children(failed_files)
 }
 
 /// Why a library file failed, in words for its kind of book. The importer's

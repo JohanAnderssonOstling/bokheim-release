@@ -300,7 +300,6 @@ pub use platform::LIBRARY_MANIFEST_FILENAME;
 mod platform {
     use super::*;
     use client_platform_runtime::filesystem as fs;
-    use client_platform_runtime::profiling::StartupStage;
     use library_files::manifest::{self, Manifest};
     use std::path::{Path, PathBuf};
 
@@ -365,8 +364,11 @@ mod platform {
         let mut found = Vec::new();
         for path in paths {
             let path = validate_library_folder(&path)?;
-            if let Some((id, name)) = read_manifest(&path)? {
-                found.push(LibraryEntry::new(id, &name, path.to_string_lossy())?);
+            // A folder from an older version or another app must not stop startup.
+            match read_manifest(&path) {
+                Ok(Some((id, name))) => found.push(LibraryEntry::new(id, &name, path.to_string_lossy())?),
+                Ok(None) => {}
+                Err(error) => log::warn!("skipping library folder {}: {error}", path.display()),
             }
         }
         Ok(found)
@@ -395,7 +397,7 @@ mod platform {
     }
 
     pub(super) fn read_manifest(root: &Path) -> RegistryResult<Option<(LibraryId, String)>> {
-        let manifest = StartupStage::measure("manifest contents read", || manifest::read(root))?;
+        let manifest = manifest::read(root)?;
         manifest.and_then(|manifest| manifest.library_id.zip(manifest.library_name)).map(|(id, name)| Ok((id, validate_name(&name)?))).transpose()
     }
 

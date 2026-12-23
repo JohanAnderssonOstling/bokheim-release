@@ -86,6 +86,19 @@ pub(super) async fn lookup(client: LookupClient, query: String, languages: Vec<L
         Some(WikipediaLookup::Choices(hits)) => hits.into_iter().map(|article| LookupResult { article, summary: if target.is_some() { LookupState::Ready } else { LookupState::Idle }, equivalent: None }).collect(),
         None => Vec::new(),
     };
+    // Publish the first result with its summary, rather than a brief search description.
+    if target.is_none()
+        && let Some(first) = entries.first_mut().filter(|entry| matches!(entry.summary, LookupState::Idle))
+    {
+        first.summary = match client.lookup_wikipedia(first.article.title.clone(), vec![first.article.language.clone()]).await {
+            Ok(Some(WikipediaLookup::Article(article))) => {
+                first.article = article;
+                LookupState::Ready
+            }
+            Err(error) => LookupState::Failed(error),
+            _ => LookupState::Ready,
+        };
+    }
     if let Some(target) = target
         && let Some(first) = entries.first()
     {

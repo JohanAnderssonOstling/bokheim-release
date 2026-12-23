@@ -2,7 +2,6 @@
 use crate::contributors::ContributorCache;
 use crate::sync::SyncApplySql;
 use crate::{Database, DatabaseError};
-use client_platform_runtime::profiling::ProfileSpan;
 use content_address::BookId;
 use rusqlite::{Connection, Transaction};
 use std::{
@@ -86,10 +85,7 @@ impl<'a> WriteTransaction<'a> {
     }
 
     pub(crate) fn commit(self) -> Result<BTreeSet<CommittedChange>, DatabaseError> {
-        let projection = ProfileSpan::new("commit_projection", "transaction");
         self.project()?;
-        drop(projection);
-        let _commit = ProfileSpan::new("sqlite_commit", "transaction");
         self.transaction.commit()?;
         Ok(self.report.into_inner())
     }

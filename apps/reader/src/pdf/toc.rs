@@ -1,6 +1,6 @@
 //! PDF page-location indexes for the reader's shared table of contents.
 
-#[cfg(any(test, all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32")))))]
+#[cfg(any(test, all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32"))))]
 use book_content::is_navigation_section_title;
 
 use book_content::{BookToc, toc_entries};
@@ -37,7 +37,7 @@ impl TocState {
         self.page_entries.sort_unstable();
     }
 
-    #[cfg(all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32"))))]
+    #[cfg(all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32")))]
     #[cfg(any(target_os = "android", test))]
     pub(crate) fn narration_chapter_label(&self, page: usize) -> String {
         use ui_text::text;
@@ -55,7 +55,7 @@ impl TocState {
         self.ordinal_at(self.chapter_at(page)).and_then(|ordinal| self.toc.entry(ordinal)).map(|entry| entry.title.as_str())
     }
 
-    #[cfg(any(test, all(feature = "native-tts", not(any(feature = "kobo", target_arch = "wasm32")))))]
+    #[cfg(any(test, all(feature = "native-tts", not(feature = "kobo"), not(target_arch = "wasm32"))))]
     pub(crate) fn narration_start_page(&self, page: usize, page_count: usize) -> Option<usize> {
         (page..page_count).find(|page| {
             let entry = self.ordinal_at(*page).and_then(|ordinal| self.toc.entry(ordinal));

@@ -54,7 +54,7 @@ pub fn panel_header(title: impl Into<gpui::SharedString>) -> Div {
 }
 
 pub fn panel_close() -> crate::Button {
-    normal_button("device-panel-close").icon(IconName::Close).tooltip(ui_text::text!(common::close)).size(rems(2.0)).px_0().on_click(|_, window, cx| {
+    normal_button("device-panel-close").icon(IconName::Close).aria_label(ui_text::text!(common::close)).size(rems(2.0)).px_0().on_click(|_, window, cx| {
         cx.stop_propagation();
         Root::dismiss_active_overlay(window, cx);
     })

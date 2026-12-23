@@ -125,12 +125,7 @@ impl ReaderView {
             return;
         }
         let Some(passage) = self.selected_passages(cx).and_then(|passages| passages.into_iter().next()) else { return };
-        let section = match &self.document {
-            Document::Epub(document) => document.book.annotation_cfi(&passage.anchor).and_then(|cfi| self.toc.ordinal_for_cfi(&cfi)).and_then(|ordinal| self.toc.title_for_ordinal(ordinal)).or_else(|| self.toc.active_title()),
-            Document::Comic(_) => None,
-            Document::Pdf(_) => passage.anchor.pdf_anchor().and_then(|anchor| self.toc.chapter_title_at(anchor.page_index as usize)),
-        };
-        copy_link(&self.locator, &self.title, section, passage.anchor, cx);
+        copy_link(&self.locator, passage.anchor, cx);
         if matches!(self.document, Document::Epub(_)) {
             self.dismiss_selection(cx);
         }

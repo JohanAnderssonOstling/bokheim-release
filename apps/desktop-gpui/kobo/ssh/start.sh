@@ -49,9 +49,17 @@ running() {
 if ! running; then
     # Password authentication is disabled at build time. Restrict forwarding too.
     chmod +x "$SSH_DIR/dropbear" "$SSH_DIR/dropbearkey"
+    # Run from the internal filesystem, so SSH keeps working and does not keep
+    # the onboard partition busy while it is shared over USB.
+    if ! cmp -s "$SSH_DIR/dropbear" "$STATE/dropbear"; then
+        [ ! -L "$STATE/dropbear.new" ] || exit 1
+        cat "$SSH_DIR/dropbear" > "$STATE/dropbear.new"
+        chmod 700 "$STATE/dropbear.new"
+        mv -f "$STATE/dropbear.new" "$STATE/dropbear"
+    fi
     (
         trap '' HUP
-        exec env LD_LIBRARY_PATH= "$SSH_DIR/dropbear" -F -r "$STATE/hostkey" -D "$STATE" \
+        exec env LD_LIBRARY_PATH= "$STATE/dropbear" -F -r "$STATE/hostkey" -D "$STATE" \
             -p 2222 -P "$PID_FILE" -j -k -W 1048576 -K 30 -I 600
     ) </dev/null >>"$STATE/server.log" 2>&1 &
     remaining=20

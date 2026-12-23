@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import tarfile
 import tempfile
@@ -23,6 +24,7 @@ ALBA_REQUIRED = ("en_GB-alba-medium.onnx", "tokens.txt", "espeak-ng-data/en_dict
                  "espeak-ng-data/lang/gmw/en", "VOICE-LICENSE.txt")
 ORT_MODELS = ("alba/en_GB-alba-medium.ort", "george/model.ort")
 ORT_MARKER = ".ort-models.json"
+WINDOW_MARKER = ".decoder-window.json"
 
 
 def is_cached(directory):
@@ -59,7 +61,7 @@ def prepare(destination=None, offline=False, archive=None):
     if is_cached(destination):
         retain_english(destination)
         return destination
-    if archive is None and is_cached(installed):
+    if archive is None and is_cached(installed) and not (installed / WINDOW_MARKER).is_file():
         shutil.copytree(installed, destination, dirs_exist_ok=True)
         retain_english(destination)
         return destination
@@ -102,6 +104,7 @@ def prepare(destination=None, offline=False, archive=None):
             retain_english(destination)
         else:
             shutil.move(str(model), str(destination))
+        (destination / WINDOW_MARKER).unlink(missing_ok=True)
     return destination
 
 
@@ -184,6 +187,60 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def record_alba_changes(root, converted=False):
+    notice = root / "VOICE-LICENSE.txt"
+    content = notice.read_text()
+    change = "Modified by Bokheim to reduce decoder RAM use. Trained weights and precision are unchanged.\n"
+    if change not in content:
+        content += change
+    conversion = "Converted to ORT by Bokheim.\n"
+    if converted and conversion not in content:
+        content += conversion
+    if notice.read_text() != content:
+        notice.write_text(content)
+
+
+def prepare_windowed_alba(destination, offline=False):
+    """Prepare the same decoder sections for full runtimes that load ONNX."""
+    import onnx
+
+    here = Path(__file__).resolve().parent
+    pins = json.loads((here / "native-source.json").read_text())
+    if onnx.__version__ != pins["operator_tools"]["onnx"]:
+        raise RuntimeError(f"Alba model preparation requires onnx=={pins['operator_tools']['onnx']}")
+    root = Path(destination) / "alba"
+    model_path = root / "en_GB-alba-medium.onnx"
+    marker = root / WINDOW_MARKER
+    helper = here / "alba_decoder.py"
+    identity = {"source_sha256": pins["models"]["alba/en_GB-alba-medium.onnx"],
+                "transform_sha256": digest(helper)}
+    if marker.is_file():
+        previous = json.loads(marker.read_text())
+        if (all(previous.get(name) == value for name, value in identity.items())
+                and model_path.is_file() and previous.get("sha256") == digest(model_path)):
+            record_alba_changes(root)
+            return root
+    # Keep upstream weights verifiable when a previously prepared graph needs
+    # a new transformation. Do not transform an already transformed model.
+    with tempfile.TemporaryDirectory(dir=root) as temporary:
+        source = model_path
+        if not source.is_file() or digest(source) != identity["source_sha256"]:
+            source = prepare(Path(temporary) / "source", offline=offline) / model_path.name
+        if digest(source) != identity["source_sha256"]:
+            raise RuntimeError("The Alba source model checksum does not match")
+        model = onnx.load(str(source), load_external_data=False)
+        window = runpy.run_path(str(helper))["window_decoder"](model)
+        staged = Path(temporary) / model_path.name
+        onnx.save(model, staged)
+        identity.update(sha256=digest(staged), decoder_window=window)
+        staged.replace(model_path)
+        staged_marker = Path(temporary) / WINDOW_MARKER
+        staged_marker.write_text(json.dumps(identity, indent=2) + "\n")
+        staged_marker.replace(marker)
+    record_alba_changes(root)
+    return root
+
+
 def ort_manifest(directory):
     """Validate a complete converted bundle before loading or packaging it."""
     directory = Path(directory)
@@ -214,6 +271,7 @@ def prepare_ort(destination, runtime_directory, offline=False):
         raise RuntimeError("The native speech cache does not contain both converted voices")
     manifest = {"format": "ORT", "runtime_fingerprint": receipt["fingerprint"], "models": models}
     if (destination / ORT_MARKER).is_file() and ort_manifest(destination) == manifest:
+        record_alba_changes(destination / "alba", converted=True)
         return destination
     for name, checksum in models.items():
         if digest(runtime_directory / "models" / name) != checksum:
@@ -222,8 +280,10 @@ def prepare_ort(destination, runtime_directory, offline=False):
     for name in models:
         shutil.copy2(runtime_directory / "models" / name, destination / name)
         (destination / Path(name).with_suffix(".onnx")).unlink()
+    (destination / "alba" / WINDOW_MARKER).unlink(missing_ok=True)
     (destination / ORT_MARKER).write_text(json.dumps(manifest, indent=2) + "\n")
     ort_manifest(destination)
+    record_alba_changes(destination / "alba", converted=True)
     return destination
 
 
@@ -242,6 +302,18 @@ def prepare_from_bundle(destination, bundle, offline=False):
         for name in ORT_MODELS:
             (destination / Path(name).with_suffix(".onnx")).unlink(missing_ok=True)
         ort_manifest(destination)
+        record_alba_changes(destination / "alba", converted=True)
+        return destination
+    window_marker = bundle / "alba" / WINDOW_MARKER
+    if window_marker.is_file():
+        window = json.loads(window_marker.read_text())
+        if digest(bundle / "alba/en_GB-alba-medium.onnx") != window["sha256"]:
+            raise RuntimeError("The bundled Alba decoder checksum does not match")
+        if destination.resolve() != bundle.resolve():
+            shutil.copytree(bundle, destination, dirs_exist_ok=True)
+        for name in (*ORT_MODELS, ORT_MARKER, "RUNTIME-LICENSE.txt", "RUNTIME-SOURCE.json"):
+            (destination / name).unlink(missing_ok=True)
+        record_alba_changes(destination / "alba")
         return destination
     return prepare_all(destination, offline=offline)
 
@@ -252,9 +324,12 @@ if __name__ == "__main__":
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--from-bundle", type=Path, help="Preserve an existing executable's minimal-runtime voice format")
     parser.add_argument("--runtime", type=Path, help="Stage voices paired with a prepared minimal native runtime")
+    parser.add_argument("--window-alba", action="store_true", help="Limit Alba decoder memory in a full ONNX runtime")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--voice", choices=("alba", "george", "all"), default="alba")
     args = parser.parse_args()
+    if args.window_alba and (args.voice != "all" or args.dest is None or args.runtime is not None or args.from_bundle is not None):
+        parser.error('--window-alba requires --voice all and --dest, without --runtime or --from-bundle')
     if args.runtime is not None:
         if args.voice != "all" or args.dest is None or args.archive is not None or args.from_bundle is not None:
             parser.error('--runtime requires --voice all and --dest, without --archive or --from-bundle')
@@ -269,6 +344,9 @@ if __name__ == "__main__":
     elif args.voice == "all":
         if args.dest is None or args.archive is not None:
             parser.error("--voice all requires --dest and uses the verified per-voice caches")
-        print(prepare_all(args.dest, args.offline))
+        destination = prepare_all(args.dest, args.offline)
+        if args.window_alba:
+            prepare_windowed_alba(destination, args.offline)
+        print(destination)
     else:
         print((prepare if args.voice == "alba" else prepare_george)(args.dest, args.offline, args.archive))

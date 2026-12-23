@@ -60,6 +60,24 @@ pub struct BookInspectionPlan {
 }
 
 impl Database {
+    /// Old local files are inspected in bounded pages after a schema upgrade.
+    pub fn pending_collection_books(&self, after: Option<BookId>) -> Result<Vec<(BookId, BookFormat)>, DatabaseError> {
+        let mut statement = self.connection.prepare_cached("SELECT p.content_hash,b.format FROM collection_inspection_pending p JOIN book b ON b.content_hash=p.content_hash WHERE b.deleted_at IS NULL AND b.format IS NOT NULL AND p.content_hash>coalesce(?1,x'') ORDER BY p.content_hash LIMIT 32")?;
+        let rows = statement.query_map([after], |row| Ok((row.get::<_, BookId>(0)?, row.get::<_, i64>(1)?)))?;
+        let mut result = Vec::new();
+        for row in rows {
+            let (book, format) = row?;
+            if let Some(format) = BookFormat::from_code(format) {
+                result.push((book, format));
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn apply_file_collections(&self, book: BookId, collections: Vec<book_model::BookCollection>) -> Result<(), DatabaseError> {
+        self.write(|tx| apply_file_collections(tx, book, collections))
+    }
+
     /// Resolve a verified batch and decide which files need full inspection.
     pub fn plan_book_inspections(&self, observations: &[BookObservation]) -> Result<Vec<BookInspectionPlan>, DatabaseError> {
         self.with_read_snapshot(|| {
@@ -100,4 +118,21 @@ impl Database {
     pub fn has_book_metadata(&self, hash: &BookId, format: BookFormat) -> Result<bool, DatabaseError> {
         Ok(self.connection.has_book_metadata_select(hash, format as i64, |row| row.get(0))?)
     }
+}
+
+pub(crate) fn apply_file_collections(tx: &crate::transactions::WriteTransaction<'_>, book: BookId, collections: Vec<book_model::BookCollection>) -> Result<(), DatabaseError> {
+    use crate::sync::apply::registers::{canonical_value, record_local};
+    use library_replica::LibraryStateEntry;
+    use sync_common::StateKey;
+    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM collection_inspection_pending WHERE content_hash=?1)", [book], |row| row.get::<_, bool>(0))? {
+        return Ok(());
+    }
+    if let Some(LibraryStateEntry::BookAdd { value: mut addition, .. }) = canonical_value(tx, "book_add", &StateKey::Book(book), "")? {
+        let previous = addition.record.book.collections.clone();
+        addition.record.book.collections = book_model::merge_collections(previous.iter().cloned().chain(collections));
+        // Re-encode an old addition even when inspection found no collections.
+        record_local(tx, LibraryStateEntry::BookAdd { book_id: book, value: addition })?;
+        tx.execute("DELETE FROM collection_inspection_pending WHERE content_hash=?1", [book])?;
+    }
+    Ok(())
 }

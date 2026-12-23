@@ -88,6 +88,11 @@ impl ManagementClient {
     pub fn evict_cover_caches(&self) {
         library_catalog::evict_cover_caches();
     }
+    /// Finish library work so another computer can take over the storage.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn close_for_storage_export(&self) -> Result<(), ManagementError> {
+        executor::with_io_context(self.service.close_for_storage_export()).await
+    }
     pub async fn libraries(&self) -> Result<Vec<LibraryEntry>, ManagementError> {
         executor::with_io_context(self.service.list()).await
     }

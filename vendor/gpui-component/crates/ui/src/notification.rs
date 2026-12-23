@@ -598,7 +598,10 @@ impl Render for NotificationList {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
+        // Keep toasts clear of system bars, cutouts and the on-screen keyboard.
+        // The padding below carries the insets, so the height stays the viewport's.
         let size = window.viewport_size();
+        let insets = window.insets().effective();
         let max_items = cx.theme().notification.max_items;
         let items = self
             .notifications
@@ -614,24 +617,24 @@ impl Render for NotificationList {
         v_flex()
             .id("notification-list")
             .max_h(size.height)
-            .pt(margins.top)
-            .pb(margins.bottom)
+            .pt(margins.top + insets.top)
+            .pb(margins.bottom + insets.bottom)
             .gap_3()
             .when(
                 matches!(placement, Anchor::TopRight),
-                |this| this.pr(margins.right), // ignore left
+                |this| this.pr(margins.right + insets.right), // ignore left
             )
             .when(
                 matches!(placement, Anchor::TopLeft),
-                |this| this.pl(margins.left), // ignore right
+                |this| this.pl(margins.left + insets.left), // ignore right
             )
             .when(
                 matches!(placement, Anchor::BottomLeft),
-                |this| this.flex_col_reverse().pl(margins.left), // ignore right
+                |this| this.flex_col_reverse().pl(margins.left + insets.left), // ignore right
             )
             .when(
                 matches!(placement, Anchor::BottomRight),
-                |this| this.flex_col_reverse().pr(margins.right), // ignore left
+                |this| this.flex_col_reverse().pr(margins.right + insets.right), // ignore left
             )
             .when(matches!(placement, Anchor::BottomCenter), |this| {
                 this.flex_col_reverse()

@@ -1,4 +1,3 @@
-use crate::PerformanceTrace;
 use crate::api::{encoded_request, send};
 use crate::state::SyncRequestError;
 use content_address::BookId;
@@ -96,37 +95,19 @@ pub async fn negotiate_blobs(client: &reqwest::Client, server_url: &Url, access_
 pub async fn upload_book_stream_with_checksum(
     client: &reqwest::Client, server_url: &Url, access_token: &str, library_id: &LibraryId, identity: &BookId, checksum: Option<content_address::ContentHash>, content_length: u64, body: reqwest::Body,
 ) -> Result<(), AssetResponseError> {
-    let mut trace = PerformanceTrace::new("book_http_upload", "send_body_wait_response");
-    log::debug!(target: "sync_performance", "trace_id={} library_id={} bytes={content_length}", trace.id(), library_id);
-    let upload_started = web_time::Instant::now();
-    let mut request = client.put(blob_endpoint(server_url, library_id, identity).map_err(AssetResponseError::Url)?).bearer_auth(access_token).header("x-bokheim-trace-id", trace.id()).header(reqwest::header::CONTENT_LENGTH, content_length);
+    let mut request = client.put(blob_endpoint(server_url, library_id, identity).map_err(AssetResponseError::Url)?).bearer_auth(access_token).header(reqwest::header::CONTENT_LENGTH, content_length);
     if let Some(checksum) = checksum {
         request = request.header("x-bokheim-content-hash", checksum.to_hex());
     }
     let response = request.body(body).send().await.map_err(AssetResponseError::Retryable)?;
-    let upload_ms = upload_started.elapsed().as_secs_f64() * 1000.0;
-    log::debug!(target: "sync_performance", "trace_id={} http_status={}", trace.id(), response.status().as_u16());
-    let result = validate_streaming_asset_response(response);
-    let successful_book_bytes = if result.is_ok() { content_length } else { 0 };
-    log::debug!(target: "sync_performance", "side=client trace_id={} event=book_upload_sample mode=individual book_bytes={content_length} successful_book_bytes={successful_book_bytes} upload_ms={upload_ms:.3}", trace.id());
-    trace.finish(result.is_ok());
-    result?;
-    Ok(())
+    validate_streaming_asset_response(response).map(drop)
 }
 
 pub async fn upload_thumbnail_batch(client: &reqwest::Client, server_url: &Url, access_token: &str, library_id: &LibraryId, thumbnails: Vec<ThumbnailBatchEntry>) -> Result<(), AssetResponseError> {
-    let mut trace = PerformanceTrace::new("thumbnail_http_upload", "encode");
-    log::debug!(target: "sync_performance", "trace_id={} library_id={} thumbnails={}", trace.id(), library_id, thumbnails.len());
-    let request =
-        encoded_request(client.put(thumbnail_batch_endpoint(server_url, library_id).map_err(AssetResponseError::Url)?).header("x-bokheim-trace-id", trace.id()).bearer_auth(access_token), &ThumbnailBatchUploadRequest { thumbnails })
-            .map_err(AssetResponseError::Wire)?;
-    trace.phase("send_body_wait_response");
+    let request = encoded_request(client.put(thumbnail_batch_endpoint(server_url, library_id).map_err(AssetResponseError::Url)?).bearer_auth(access_token), &ThumbnailBatchUploadRequest { thumbnails })
+        .map_err(AssetResponseError::Wire)?;
     let response = request.send().await.map_err(AssetResponseError::Retryable)?;
-    log::debug!(target: "sync_performance", "trace_id={} http_status={}", trace.id(), response.status().as_u16());
-    let result = validate_streaming_asset_response(response);
-    trace.finish(result.is_ok());
-    result?;
-    Ok(())
+    validate_streaming_asset_response(response).map(drop)
 }
 
 pub async fn download_thumbnail_batch(client: &reqwest::Client, server_url: &Url, access_token: &str, library_id: &LibraryId, book_ids: Vec<BookId>) -> Result<ThumbnailBatchDownloadResponse, AssetResponseError> {
@@ -198,11 +179,10 @@ mod tests {
                 check_headers(&headers);
                 let request: ThumbnailBatchDownloadRequest = wire::decode(&body, wire::MAX_DECODED_REQUEST_BYTES).unwrap();
                 assert_eq!(request.book_ids, vec![thumbnail().book_id]);
-                wire::encode(&ThumbnailBatchDownloadResponse { thumbnails: vec![thumbnail()], missing: Vec::new() }).unwrap()
+                wire::encode(&ThumbnailBatchDownloadResponse { thumbnails: vec![thumbnail()] }).unwrap()
             })
             .put(|headers: HeaderMap, body: Bytes| async move {
                 check_headers(&headers);
-                assert!(headers.contains_key("x-bokheim-trace-id"));
                 let request: ThumbnailBatchUploadRequest = wire::decode(&body, wire::MAX_DECODED_REQUEST_BYTES).unwrap();
                 assert_eq!(request.thumbnails, vec![thumbnail()]);
             }),
@@ -214,7 +194,7 @@ mod tests {
         let library_id = LibraryId::from_u128(1);
         upload_thumbnail_batch(&client, &origin, "test-token", &library_id, vec![thumbnail()]).await.unwrap();
         let response = download_thumbnail_batch(&client, &origin, "test-token", &library_id, vec![thumbnail().book_id]).await.unwrap();
-        assert_eq!(response, ThumbnailBatchDownloadResponse { thumbnails: vec![thumbnail()], missing: Vec::new() });
+        assert_eq!(response, ThumbnailBatchDownloadResponse { thumbnails: vec![thumbnail()] });
         server.abort();
     }
 

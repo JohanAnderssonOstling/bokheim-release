@@ -1,6 +1,6 @@
 //! One durable identity document for a library and its physical storage.
 
-use client_platform_native::filesystem::sync_directory;
+use client_platform_native::filesystem::{persist_noclobber, sync_directory};
 use client_platform_runtime::filesystem::{self as fs, temporary::NamedTempFile};
 use library_model::LibraryId;
 use serde::{Deserialize, Serialize};
@@ -78,7 +78,8 @@ impl Manifest {
         serde_json::to_writer_pretty(&mut temporary, self)?;
         temporary.write_all(b"\n")?;
         temporary.as_file().sync_all()?;
-        if exclusive { temporary.persist_noclobber(destination) } else { temporary.persist(destination) }.map_err(|error| error.error)?;
+        let temporary = temporary.into_temp_path();
+        if exclusive { persist_noclobber(temporary, &destination) } else { temporary.persist(&destination) }.map_err(|error| error.error)?;
         sync_directory(root)
     }
 }

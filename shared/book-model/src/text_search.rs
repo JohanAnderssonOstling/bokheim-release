@@ -28,7 +28,8 @@ pub struct BookTextPart {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BookTextTarget {
     pub document: String,
-    pub character_offset: usize,
+    /// The excerpt shown for the hit, in characters of the document text.
+    pub highlight: Range<usize>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BookTextCheckpoint {

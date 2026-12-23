@@ -64,15 +64,14 @@ pub(crate) async fn export_with_profiles(
             let book = books.iter().find(|book| book.book_id == item.book_id).expect("planned book");
             let placement = book.placements.iter().find(|placement| placement.directory_id == item.directory_id).expect("planned placement");
             let result = async {
-                let identity = if item.format == AnnotationExportFormat::Foliate {
+                if item.format == AnnotationExportFormat::Foliate {
                     let (_, identifier) = epub_book(assets, book.clone(), placement, item.format).await?;
-                    identifier.ok_or_else(|| failure(AnnotationExportFailureKind::Unavailable, "local EPUB is needed to identify its Foliate book data"))?
+                    catalog.foliate_targets(&identifier.ok_or_else(|| failure(AnnotationExportFailureKind::Unavailable, "local EPUB is needed to identify its Foliate book data"))?)
                 } else {
                     let relative = RelativeBookPath::parse(&placement.relative_path).map_err(input)?;
                     let reader = assets.open_book_reader(vec![relative]).await.map_err(io::Error::other)?.ok_or_else(|| failure(AnnotationExportFailureKind::Unavailable, "local EPUB is needed to identify its Readest book data"))?;
-                    run_blocking(move || readest_hash(reader)).await.map_err(io::Error::other)??
-                };
-                catalog.targets(item.format, &identity)
+                    catalog.readest_targets(&run_blocking(move || readest_hash(reader)).await.map_err(io::Error::other)??)
+                }
             }
             .await;
             match result {
@@ -147,20 +146,19 @@ pub(crate) async fn export_with_profiles(
         let placement = book.placements.iter().find(|p| p.directory_id == item.directory_id).expect("planned placement").clone();
         let outcome = if let Some(error) = preparation_errors.get(&item.path) {
             Err(failure(failure_details(error).kind, error))
-        } else if item.format == AnnotationExportFormat::Pdf {
-            write_pdf(database, assets, &root, book, &placement).await.map(|path| {
-                item.path = path;
-                AnnotationExportOutcome::Written
-            })
         } else {
             let document = match item.format {
-                AnnotationExportFormat::Markdown => markdown_document(assets, library, book.clone(), placement.clone(), exported_at).await,
-                AnnotationExportFormat::Foliate | AnnotationExportFormat::Readest => epub_document(assets, book.clone(), &placement, item.format, exported_at).await,
-                AnnotationExportFormat::Pdf => unreachable!("PDFs are written in place"),
+                AnnotationExportFormat::Pdf => None,
+                AnnotationExportFormat::Markdown => Some(markdown_document(assets, library, book.clone(), placement.clone(), exported_at).await),
+                AnnotationExportFormat::Foliate | AnnotationExportFormat::Readest => Some(epub_document(assets, book.clone(), &placement, item.format, exported_at).await),
             };
             match document {
-                Err(error) => Err(error),
-                Ok(mut bytes) => {
+                None => write_pdf(database, assets, &root, book, &placement).await.map(|path| {
+                    item.path = path;
+                    AnnotationExportOutcome::Written
+                }),
+                Some(Err(error)) => Err(error),
+                Some(Ok(mut bytes)) => {
                     async {
                         let input = inputs.remove(&item.path);
                         if let Some(Some((previous, identities))) = &input {

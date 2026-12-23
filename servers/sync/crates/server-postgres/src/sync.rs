@@ -3,7 +3,6 @@ use account_contract::LibraryDefinition;
 use sqlx::{Error as SqlxError, PgPool, Postgres, Transaction};
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Instant;
 use sync_common::ConflictRank;
 use sync_common::{PullStateResponse, PushMutationsResponse, SyncExchangeRequest, SyncExchangeResponse};
 use tokio::sync::Notify;
@@ -95,9 +94,7 @@ impl PostgresSyncRepository {
 
     /// Deletes library state and requests cleanup of unused physical assets.
     pub async fn delete_library(&self, user_id: &str, library_id: &sync_common::LibraryId) -> Result<bool, SyncError> {
-        let phase_started = Instant::now();
         let mut transaction = self.pool.begin().await.map_err(internal)?;
-        tracing::debug!(target: "sync_performance", phase = "pool_acquire_and_begin", elapsed_ms = phase_started.elapsed().as_secs_f64() * 1000.0);
         let library_id = library_id.to_string();
         let owned = sqlx::query("SELECT 1 FROM libraries WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE").bind(&library_id).bind(user_id).fetch_optional(&mut *transaction).await.map_err(internal)?.is_some();
         if !owned {
@@ -150,27 +147,15 @@ impl PostgresSyncRepository {
             return Ok(SyncExchangeResponse { push: PushMutationsResponse { rejected: Vec::new() }, pull: self.load_changes(user_id, request).await? });
         }
 
-        let phase_started = Instant::now();
         let mut transaction = self.pool.begin().await.map_err(internal)?;
-        tracing::debug!(target: "sync_performance", phase = "pool_acquire_and_begin", elapsed_ms = phase_started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = Instant::now();
         if !self.authorize_owned_library(&mut transaction, user_id, &request.library_id).await? {
             transaction.rollback().await.map_err(internal)?;
             return Err(SyncError::LibraryOwnershipConflict);
         }
-        tracing::debug!(target: "sync_performance", phase = "library_lock_and_authorize", elapsed_ms = phase_started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = Instant::now();
         sync_store::validate_owned_cursor(&mut transaction, &request.library_id, request.cursor).await?;
-        tracing::debug!(target: "sync_performance", phase = "validate_cursor", elapsed_ms = phase_started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = Instant::now();
         let inserted = sync_store::insert_changes(&mut transaction, user_id, &request.library_id, &request.replica_id, &request.mutations).await.map_err(internal)?;
-        tracing::debug!(target: "sync_performance", phase = "insert_changes", elapsed_ms = phase_started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = Instant::now();
         let page = sync_store::fetch_owned_changes(&mut transaction, &request.library_id, request.cursor).await?;
-        tracing::debug!(target: "sync_performance", phase = "fetch_page", elapsed_ms = phase_started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = Instant::now();
         transaction.commit().await.map_err(internal)?;
-        tracing::debug!(target: "sync_performance", phase = "commit", elapsed_ms = phase_started.elapsed().as_secs_f64() * 1000.0);
         if request.mutations.iter().any(|mutation| mutation.state.value.address.kind == "book_lifecycle" && mutation.state.version.conflict_rank == ConflictRank::Purge) {
             self.cleanup.notify_one();
         }

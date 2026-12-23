@@ -3,26 +3,12 @@
 use crate::{BookTask, BoxedCpuReader, CpuError, CpuHost, CpuRequest, CpuResponse, execute, execute_book_with_mobi};
 use book_inspection::inspect_mobi_frontmatter;
 use client_platform_runtime::executor::{BoxedBackendFuture, run_blocking};
-use client_platform_runtime::profiling::{ProfileIo, ProfileSpan};
 
 #[derive(Default)]
 pub struct NativeHost;
 impl CpuHost for NativeHost {
     fn book(&self, task: BookTask, reader: BoxedCpuReader) -> BoxedBackendFuture<'_, Result<CpuResponse, CpuError>> {
-        Box::pin(async move {
-            let label = match &task {
-                BookTask::Inspect { source_name, .. } => Some(source_name.clone()),
-                _ => None,
-            };
-            let queued = label.as_deref().map(|label| ProfileSpan::new("parser_worker_queue", label));
-            run_blocking(move || {
-                drop(queued);
-                let profile = label.as_deref().map(|label| ProfileSpan::new("metadata_parse", label));
-                let reader = ProfileIo::new(reader, profile.as_ref().and_then(ProfileSpan::io));
-                execute_book_with_mobi(task, reader, |book, text| inspect_mobi_frontmatter(book.clone(), text).map(|book| book.metadata.book))
-            })
-            .await?
-        })
+        Box::pin(async move { run_blocking(move || execute_book_with_mobi(task, reader, |book, text| inspect_mobi_frontmatter(book.clone(), text).map(|book| book.metadata.book))).await? })
     }
     fn request(&self, request: CpuRequest) -> BoxedBackendFuture<'_, Result<CpuResponse, CpuError>> {
         Box::pin(async move { run_blocking(move || execute(request)).await? })

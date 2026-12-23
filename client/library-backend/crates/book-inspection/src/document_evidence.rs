@@ -1,7 +1,6 @@
 //! Bounded opening-section and TOC-linked copyright inspection. TOC fragments
 //! delimit combined HTML documents; body chapters stay separate from copyright text.
 use crate::evidence::{self, EvidenceProgress, SectionEvidence};
-use crate::profile_epub_phase;
 use book_content::Book;
 use book_model::{BookRecord, BookTocEntry};
 use memchr::memmem;
@@ -10,14 +9,17 @@ use quick_xml::{
     escape::{resolve_xml_entity, unescape_with},
     events::Event,
 };
-use serde_json::json;
-use std::{borrow::Cow, collections::BTreeMap, io, ops::Range, time::Instant};
+use std::{borrow::Cow, collections::BTreeMap, io, ops::Range};
 
 const SCAN_BYTES: u64 = 4 * 1024 * 1024;
 const BLOCK_BYTES: usize = 16_384;
 const MAX_BLOCKS: usize = 32;
 // Zero-based XHTML section indices; copyright links are selected separately.
 const FRONT_SECTIONS: Range<usize> = 1..7;
+/// Unlisted front matter before the first TOC entry is read up to this section.
+const UNLISTED_FRONT_END: usize = 13;
+/// Unlisted back matter after the last TOC entry: at most this many final sections.
+const BACK_SECTIONS: usize = 3;
 
 fn copyright(s: &str) -> bool {
     let s = s.to_lowercase();
@@ -64,47 +66,36 @@ fn toc_links(entries: &[BookTocEntry], links: &mut BTreeMap<String, BTreeMap<Str
 }
 
 pub(super) fn inspect(provider: &mut Book, book: &BookRecord) -> Vec<SectionEvidence> {
-    let profiling = log::log_enabled!(target: "library_epub_profile", log::Level::Debug);
-    let metadata_started = profiling.then(Instant::now);
     let mut progress = EvidenceProgress::from_book(book);
     if progress.complete() {
         return Vec::new();
     }
-    if let Some(started) = metadata_started {
-        profile_epub_phase("evidence_metadata_check", started.elapsed());
-    }
-    let navigation_started = profiling.then(Instant::now);
     let Ok(mut documents) = provider.inspect_documents() else { return Vec::new() };
-    if let Some(started) = navigation_started {
-        profile_epub_phase("evidence_navigation_prepare", started.elapsed());
-    }
-    let selection_started = profiling.then(Instant::now);
     let uris = documents.document_uris().to_vec();
     let mut links = BTreeMap::new();
     toc_links(documents.toc(), &mut links);
-    let mut selected: Vec<_> = uris.iter().skip(FRONT_SECTIONS.start).take(FRONT_SECTIONS.len()).cloned().collect();
+    // Publishers rarely list the copyright page, so also read the unlisted pages
+    // before the first TOC entry and after the last ("Steve Jobs", "The Firm"),
+    // or a book's last pages when it has no TOC.
+    let listed = || uris.iter().enumerate().filter(|(_, uri)| links.contains_key(*uri)).map(|(index, _)| index);
+    let front_end = listed().min().map_or(FRONT_SECTIONS.end, |first| first.clamp(FRONT_SECTIONS.end, UNLISTED_FRONT_END)).min(uris.len());
+    let back_start = listed().max().map_or(0, |last| last + 1).max(uris.len().saturating_sub(BACK_SECTIONS));
+    let mut selected: Vec<_> = uris.get(FRONT_SECTIONS.start..front_end).unwrap_or_default().to_vec();
     for (uri, anchors) in &links {
         if anchors.values().any(|copyright| *copyright) && !selected.contains(uri) && selected.len() < 32 {
             selected.push(uri.clone());
         }
     }
-    if let Some(started) = selection_started {
-        profile_epub_phase("evidence_section_selection", started.elapsed());
+    for uri in uris.iter().skip(back_start) {
+        if !selected.contains(uri) {
+            selected.push(uri.clone());
+        }
     }
     let mut sections = Vec::new();
     for uri in selected {
         let anchors = links.get(&uri).cloned().unwrap_or_default();
-        let read_started = profiling.then(Instant::now);
         if let Ok(bytes) = documents.read_prefix(&uri, SCAN_BYTES) {
-            let read_ns = read_started.map(|started| started.elapsed().as_nanos());
-            let input_bytes = bytes.len();
-            let parse_started = profiling.then(Instant::now);
             if let Ok(found) = scan(&bytes, book, &uri, &anchors, &mut progress) {
-                if let Some(started) = parse_started {
-                    let index = uris.iter().position(|candidate| candidate == &uri);
-                    let source = if index.is_some_and(|index| FRONT_SECTIONS.contains(&index)) { "front" } else { "copyright_link" };
-                    log::debug!(target: "library_epub_profile", "{}", json!({"event":"epub_section", "uri":uri, "index":index, "documents":uris.len(), "source":source, "read_ns":read_ns, "parse_ns":started.elapsed().as_nanos(), "input_bytes":input_bytes, "copyright_link":anchors.values().any(|copyright| *copyright), "evidence":found}));
-                }
                 sections.extend(found.into_iter().take(MAX_BLOCKS - sections.len()));
             }
         }

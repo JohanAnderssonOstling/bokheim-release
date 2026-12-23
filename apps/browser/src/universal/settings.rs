@@ -276,7 +276,7 @@ impl Render for SettingsPage {
                 .child(components::settings_field(text!(settings::ui_typeface), SettingsControlWidth::Flexible(font_family_width), theme).child(font_families))
                 .child(components::settings_field(text!(settings::ui_font_size), SettingsControlWidth::Content, theme).child(font_size)),
         );
-        let appearance_settings = components::settings_section(theme).child(appearance_controls);
+        let appearance_settings = components::settings_fieldset(text!(settings::appearance), theme).child(appearance_controls);
 
         let account = div().w_full().min_w_0().child(self.account.clone());
         #[cfg(not(feature = "kobo"))]
@@ -343,7 +343,7 @@ impl Render for SettingsPage {
         let sections =
             components::settings_stack().child(pair(appearance_settings, account_column)).children(device).child(pair(div().w_full().min_w_0().child(self.libraries.clone()), div().w_full().min_w_0().child(self.dictionaries.clone())));
         let content = components::browser_settings_content(components::SettingsContentWidth::Wide).children(self.update_row(cx)).child(sections).when(desktop, |content| {
-            content.child(components::settings_section(theme).child(components::settings_field(text!(settings::keyboard_shortcuts), SettingsControlWidth::Full, theme).child(self.shortcuts.clone())))
+            content.child(self.shortcuts.clone())
         });
         let general = components::browser_settings_page().with_id("general-settings-scroll").child(content);
         components::full_size_column().tab_group().child(div().flex_1().min_h_0().child(general)).into_any_element()

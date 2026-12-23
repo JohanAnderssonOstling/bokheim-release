@@ -1,23 +1,12 @@
 //! Ingest sources directly into the authority database's existing relational tables.
 
-use crate::Isbn13;
+use super::*;
 use crate::build::wikidata_books::profile;
-use crate::*;
+use crate::Isbn13;
 use metadata_contract::matching::{author_match_keys, bibliographic_match_key, bibliographic_title_match_key};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{params, OptionalExtension};
 use std::path::Path;
 
-pub(crate) fn available(c: &Connection) -> Result<bool, MetadataError> {
-    let exists: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='wikidata_ingestion')", [], |r| r.get(0)).map_err(error)?;
-    if !exists {
-        return Ok(false);
-    }
-    let status: String = c.query_row("SELECT status FROM wikidata_ingestion WHERE id=1", [], |r| r.get(0)).map_err(error)?;
-    if status != "complete" {
-        return Err(MetadataError::from("authority ingestion is incomplete"));
-    }
-    Ok(true)
-}
 fn qkey(qid: &str) -> Result<i64, MetadataError> {
     qid.strip_prefix('Q').and_then(|q| q.parse::<i64>().ok()).filter(|q| *q > 0).map(|q| -q).ok_or_else(|| MetadataError::from("invalid Wikidata QID"))
 }
@@ -170,7 +159,7 @@ fn write_book(c: &Connection, input: &Connection, isbn: Isbn13, book: &metadata_
     if !new && existing.matches.len() != 1 {
         return Ok(());
     }
-    let mut editions = if new { vec![qkey(&book.wikidata_id)?] } else { existing.matches[0].exact_edition_ids.iter().filter_map(|s| crate::build::openlibrary::authority_edition_id(s)).collect() };
+    let mut editions = if new { vec![qkey(&book.wikidata_id)?] } else { existing.matches[0].exact_edition_ids.iter().filter_map(|s| crate::source::authority_edition_id(s)).collect() };
     editions.sort();
     editions.dedup();
     if new {

@@ -54,7 +54,7 @@ if grep -Eq '^(0\.0\.0\.0|\[::\]|\*):5432$' <<<"${public_listeners}"; then
     exit 1
 fi
 
-http_status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "http://${domain}/api/health")
+http_status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "http://${domain}/api/ready")
 if [[ ${http_status} != 308 && ${http_status} != 301 ]]; then
     echo "HTTP did not redirect to HTTPS; status was ${http_status}" >&2
     exit 1
@@ -62,13 +62,8 @@ fi
 
 headers=$(mktemp)
 trap 'rm -f "${headers}"' EXIT
-health=$(curl --proto '=https' --tlsv1.2 --fail --silent --show-error --dump-header "${headers}" "https://${domain}/api/health")
-if [[ ${health} != ok ]]; then
-    echo "unexpected HTTPS health response: ${health}" >&2
-    exit 1
-fi
+ready=$(curl --proto '=https' --tlsv1.2 --fail --silent --show-error --dump-header "${headers}" "https://${domain}/api/ready")
 live=$(curl --proto '=https' --tlsv1.2 --fail --silent --show-error "https://${domain}/api/live")
-ready=$(curl --proto '=https' --tlsv1.2 --fail --silent --show-error "https://${domain}/api/ready")
 if [[ ${live} != ok || ${ready} != ok ]]; then
     echo "unexpected liveness/readiness response: live=${live} ready=${ready}" >&2
     exit 1

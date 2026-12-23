@@ -2,7 +2,7 @@ use crate::{normal_button, primary_button, content_button};
 use crate::{BrowserTheme, Button};
 use gpui::prelude::*;
 use gpui::{ElementId, SharedString, rems};
-use gpui_component::{Disableable, Icon, IconName};
+use gpui_component::{Disableable, Icon, IconName, Sizable, Size};
 
 use crate::topbar_action_height_rem;
 
@@ -19,7 +19,8 @@ pub fn action_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
 /// A borderless square icon action sized to the shared topbar controls.
 pub fn icon_button(id: impl Into<ElementId>, label: impl Into<SharedString>, icon: impl Into<Icon>) -> Button {
     let label = label.into();
-    normal_button(id).icon(icon).size(rems(topbar_action_height_rem())).aria_label(label.clone()).tooltip(label)
+    let button = normal_button(id).icon(icon).size(rems(topbar_action_height_rem())).aria_label(label.clone()).tooltip(label);
+    if cfg!(feature = "kobo") || crate::touch_ui() { button.with_size(Size::Large) } else { button }
 }
 
 /// Icon-only back navigation; callers provide the navigation action.

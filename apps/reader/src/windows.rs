@@ -19,7 +19,7 @@ struct ReaderWindow(AnyView);
 
 impl Render for ReaderWindow {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.0.clone()).children(Root::render_dialog_layer(window, cx))
+        div().size_full().child(self.0.clone()).children(Root::render_dialog_layer(window, cx)).children(Root::render_notification_layer(window, cx))
     }
 }
 

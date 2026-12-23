@@ -3,20 +3,15 @@ use crate::library::{
     events::LibraryEvents,
     requests::{LibraryRequests, SyncBatch},
 };
-use client_platform_runtime::{
-    executor::{run_blocking, storage_cleanup, BackendFuture},
-    profiling::StartupStage,
-};
+use client_platform_runtime::executor::{run_blocking, storage_cleanup, BackendFuture};
 use library_database::{CommittedChange, Database, DatabaseError};
 use library_model::LibraryUpdate;
 use library_mutations::MutationQueue;
-use std::any::type_name;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
 
 #[derive(Clone)]
 pub struct LibraryDatabase {
@@ -48,9 +43,7 @@ impl Drop for DatabaseOwner {
 }
 
 fn execute<T, F: FnOnce(&Database) -> Result<T, DatabaseError>>(library: &LibraryDatabase, operation: F) -> Result<T, DatabaseError> {
-    let started = log::log_enabled!(target: "database_lock_profile", log::Level::Debug).then(Instant::now);
     let database = library.owner.database.lock().unwrap_or_else(PoisonError::into_inner);
-    let acquired = started.map(|_| Instant::now());
     let connection = match database.as_ref() {
         Some(connection) if !library.owner.closed.load(Ordering::Acquire) => connection,
         _ => return Err(DatabaseError::from("library is no longer running")),
@@ -59,10 +52,6 @@ fn execute<T, F: FnOnce(&Database) -> Result<T, DatabaseError>>(library: &Librar
     let result = catch_unwind(AssertUnwindSafe(|| operation(connection))).unwrap_or_else(|_| Err(DatabaseError::from("database operation panicked")));
     let changes = connection.take_committed_changes();
     drop(database);
-    if let Some((started, acquired)) = started.zip(acquired) {
-        let held = acquired.elapsed();
-        log::debug!(target: "database_lock_profile", "wait_ms={:.3} hold_ms={:.3} operation={}", acquired.duration_since(started).as_secs_f64() * 1000.0, held.as_secs_f64() * 1000.0, type_name::<F>());
-    }
     let mut work = SyncBatch::default();
     let mut publish = false;
     for change in changes {
@@ -92,10 +81,8 @@ fn execute<T, F: FnOnce(&Database) -> Result<T, DatabaseError>>(library: &Librar
 
 impl LibraryDatabase {
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, DatabaseError> {
-        let _stage = StartupStage::new("library database open including queue");
         let path = path.as_ref().to_owned();
         let owner = run_blocking(move || {
-            let _stage = StartupStage::new("library database initialization");
             Ok::<_, DatabaseError>(DatabaseOwner { database: Mutex::new(Some(Database::open(&path)?)), closed: AtomicBool::new(false), path })
         })
         .await??;

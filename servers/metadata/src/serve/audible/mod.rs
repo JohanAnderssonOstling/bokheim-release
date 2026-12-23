@@ -16,6 +16,7 @@ mod cache;
 mod covers;
 mod parsing;
 use cache::ResponseCache;
+use contract::selection::Selection;
 use parsing::{parse_chapters, parse_product, website_asins};
 use rusqlite::Connection;
 use std::sync::Mutex as DatabaseMutex;
@@ -215,11 +216,7 @@ impl AudibleClient {
 
     async fn cached_match(&self, cache: &ResponseCache, key: [u8; 32], input: Arc<Vec<u8>>) -> Option<LookupResponse> {
         match cache.get_match(key, input).await {
-            Ok(Some(result)) => {
-                tracing::debug!(asin = ?result.selected_asin, region = ?result.selected_region, "using persisted recording decision");
-                Some(result)
-            }
-            Ok(None) => None,
+            Ok(result) => result,
             Err(error) => {
                 tracing::warn!(%error, "could not read recording decision");
                 None
@@ -228,11 +225,9 @@ impl AudibleClient {
     }
 
     async fn discover_queued(&self, request: &LookupRequest) -> LookupResponse {
-        let queued_at = Instant::now();
         let Ok(_permit) = self.lookups.acquire().await else {
             return response(LookupStatus::Unavailable, Vec::new(), false, "Audible lookup capacity is unavailable; retry later".into());
         };
-        tracing::debug!(queue_ms = queued_at.elapsed().as_millis(), "starting recording discovery");
         // The server owns outbound capacity. Waiting for a slot must not use
         // up the provider's discovery deadline before any request starts.
         match tokio::time::timeout(Duration::from_secs(45), self.discover(request)).await {
@@ -245,69 +240,76 @@ impl AudibleClient {
         let mut candidates = Vec::new();
         let mut errors = Vec::new();
         let mut chapter_requests = HashSet::new();
-        for (region, api, _) in self.origins.iter() {
-            for asin in request.recording.asins.iter().take(2) {
-                match self.product(region, api, asin, DiscoverySource::EmbeddedAsin).await {
-                    Ok(candidate) => candidates.push(candidate),
-                    Err(error) => errors.push(error),
-                }
-            }
-        }
-        self.hydrate(request, &mut candidates, &mut errors, &mut chapter_requests).await;
-        if matches!(select_offthread(request, &candidates).await, contract::selection::Selection::Supported(_)) {
-            return finish(request, candidates, false, errors).await;
-        }
-        let queries = queries(request);
-        for (region, api, _) in self.origins.iter() {
-            for query in &queries {
-                match self.json(api, "/1.0/catalog/products", &[(query.0, query.1.as_str()), ("num_results", "10"), ("products_sort_by", "Relevance"), ("response_groups", GROUPS)]).await {
-                    Ok(value) => {
-                        if let Some(products) = value.get("products").and_then(Value::as_array) {
-                            for product in products.iter().take(10) {
-                                if let Ok(candidate) = parse_product(product, region, DiscoverySource::Api) {
-                                    push_candidate(request, &mut candidates, candidate);
-                                }
+        for stage in [DiscoverySource::EmbeddedAsin, DiscoverySource::Api, DiscoverySource::Website] {
+            match stage {
+                DiscoverySource::EmbeddedAsin => {
+                    for (region, api, _) in self.origins.iter() {
+                        for asin in request.recording.asins.iter().take(2) {
+                            match self.product(region, api, asin, DiscoverySource::EmbeddedAsin).await {
+                                Ok(candidate) => candidates.push(candidate),
+                                Err(error) => errors.push(error),
                             }
-                        } else {
-                            errors.push("Audible search omitted products".into());
                         }
                     }
-                    Err(error) => errors.push(error),
                 }
-            }
-        }
-        self.hydrate(request, &mut candidates, &mut errors, &mut chapter_requests).await;
-        if matches!(select_offthread(request, &candidates).await, contract::selection::Selection::Supported(_)) {
-            return finish(request, candidates, false, errors).await;
-        }
-        // A nonempty API response does not suppress fallback when its candidates
-        // are unsuitable or ambiguous for this recording.
-        for (region, api, web) in self.origins.iter() {
-            for query in &website_queries(request) {
-                let mut url = reqwest::Url::parse(&format!("{web}/search")).expect("configured origin");
-                url.query_pairs_mut().append_pair("keywords", &query.1).append_pair("ipRedirectOverride", "true");
-                match self.get_response(url).await {
-                    Ok(Some(html)) => match website_asins(&String::from_utf8_lossy(&html)) {
-                        Ok(asins) => {
-                            for asin in asins.into_iter().take(8) {
-                                if candidates.iter().any(|c| c.region == *region && c.asin == asin) {
-                                    continue;
+                DiscoverySource::Api => {
+                    let queries = queries(request);
+                    for (region, api, _) in self.origins.iter() {
+                        for query in &queries {
+                            match self.json(api, "/1.0/catalog/products", &[(query.0, query.1.as_str()), ("num_results", "10"), ("products_sort_by", "Relevance"), ("response_groups", GROUPS)]).await {
+                                Ok(value) => {
+                                    if let Some(products) = value.get("products").and_then(Value::as_array) {
+                                        for product in products.iter().take(10) {
+                                            if let Ok(candidate) = parse_product(product, region, DiscoverySource::Api) {
+                                                push_candidate(request, &mut candidates, candidate);
+                                            }
+                                        }
+                                    } else {
+                                        errors.push("Audible search omitted products".into());
+                                    }
                                 }
-                                match self.product(region, api, &asin, DiscoverySource::Website).await {
-                                    Ok(candidate) => push_candidate(request, &mut candidates, candidate),
-                                    Err(error) => errors.push(error),
-                                }
+                                Err(error) => errors.push(error),
                             }
                         }
-                        Err(error) => errors.push(error),
-                    },
-                    Ok(None) => {}
-                    Err(error) => errors.push(error),
+                    }
+                }
+                DiscoverySource::Website => {
+                    // A nonempty API response does not suppress fallback when its candidates
+                    // are unsuitable or ambiguous for this recording.
+                    for (region, api, web) in self.origins.iter() {
+                        for query in &website_queries(request) {
+                            let mut url = reqwest::Url::parse(&format!("{web}/search")).expect("configured origin");
+                            url.query_pairs_mut().append_pair("keywords", &query.1).append_pair("ipRedirectOverride", "true");
+                            match self.get_response(url).await {
+                                Ok(Some(html)) => match website_asins(&String::from_utf8_lossy(&html)) {
+                                    Ok(asins) => {
+                                        for asin in asins.into_iter().take(8) {
+                                            if candidates.iter().any(|c| c.region == *region && c.asin == asin) {
+                                                continue;
+                                            }
+                                            match self.product(region, api, &asin, DiscoverySource::Website).await {
+                                                Ok(candidate) => push_candidate(request, &mut candidates, candidate),
+                                                Err(error) => errors.push(error),
+                                            }
+                                        }
+                                    }
+                                    Err(error) => errors.push(error),
+                                },
+                                Ok(None) => {}
+                                Err(error) => errors.push(error),
+                            }
+                        }
+                    }
                 }
             }
+            self.hydrate(request, &mut candidates, &mut errors, &mut chapter_requests).await;
+            let selection = select_offthread(request, &candidates).await;
+            let fallback = matches!(stage, DiscoverySource::Website);
+            if fallback || matches!(selection, Selection::Supported(_)) {
+                return finish(request, candidates, fallback, errors, selection).await;
+            }
         }
-        self.hydrate(request, &mut candidates, &mut errors, &mut chapter_requests).await;
-        finish(request, candidates, true, errors).await
+        unreachable!("the final website stage always completes discovery")
     }
 
     async fn hydrate(&self, request: &LookupRequest, candidates: &mut [Candidate], errors: &mut Vec<String>, chapter_requests: &mut HashSet<(String, String)>) {
@@ -316,7 +318,6 @@ impl AudibleClient {
                 continue;
             }
             if !chapter_requests.insert((candidate.region.clone(), candidate.asin.clone())) {
-                tracing::debug!(asin = %candidate.asin, region = %candidate.region, "chapter lookup already attempted during recording discovery");
                 continue;
             }
             let Some((_, origin, _)) = self.origins.iter().find(|(region, _, _)| *region == candidate.region) else {
@@ -426,13 +427,12 @@ fn response(status: LookupStatus, candidates: Vec<Candidate>, fallback: bool, de
     LookupResponse { status, candidates, selected_asin: None, selected_region: None, chapter_plan: None, used_website_fallback: fallback, detail }
 }
 
-async fn finish(request: &LookupRequest, candidates: Vec<Candidate>, fallback: bool, errors: Vec<String>) -> LookupResponse {
-    let selection = select_offthread(request, &candidates).await;
+async fn finish(request: &LookupRequest, candidates: Vec<Candidate>, fallback: bool, errors: Vec<String>, selection: Selection) -> LookupResponse {
     let (status, selected, detail) = match selection {
-        contract::selection::Selection::Supported(index) => (LookupStatus::Supported, Some(index), "Recording supported by title and recording evidence".to_owned()),
-        contract::selection::Selection::Unavailable => (LookupStatus::Unavailable, None, "A plausible recording still needs its chapter lookup; retry later".to_owned()),
-        contract::selection::Selection::Ambiguous => (LookupStatus::Ambiguous, None, "Several recording candidates remain plausible".to_owned()),
-        contract::selection::Selection::NoMatch if !errors.is_empty() => (LookupStatus::Unavailable, None, errors.join("; ").chars().take(1024).collect()),
+        Selection::Supported(index) => (LookupStatus::Supported, Some(index), "Recording supported by title and recording evidence".to_owned()),
+        Selection::Unavailable => (LookupStatus::Unavailable, None, "A plausible recording still needs its chapter lookup; retry later".to_owned()),
+        Selection::Ambiguous => (LookupStatus::Ambiguous, None, "Several recording candidates remain plausible".to_owned()),
+        Selection::NoMatch if !errors.is_empty() => (LookupStatus::Unavailable, None, errors.join("; ").chars().take(1024).collect()),
         _ => (LookupStatus::NoMatch, None, "No suitable Audible recording found".to_owned()),
     };
     let mut result = response(status, candidates, fallback, detail);
@@ -681,10 +681,10 @@ mod tests {
     }
 }
 
-async fn select_offthread(request: &LookupRequest, candidates: &[Candidate]) -> contract::selection::Selection {
+async fn select_offthread(request: &LookupRequest, candidates: &[Candidate]) -> Selection {
     let request = request.clone();
     let candidates = candidates.to_vec();
-    tokio::task::spawn_blocking(move || contract::selection::select(&request, &candidates)).await.unwrap_or(contract::selection::Selection::Ambiguous)
+    tokio::task::spawn_blocking(move || contract::selection::select(&request, &candidates)).await.unwrap_or(Selection::Ambiguous)
 }
 
 #[cfg(test)]
@@ -705,7 +705,7 @@ mod unresolved_candidate_regressions {
         complete.asin = "B000000002".into();
         complete.duration_ms = Some(600_000);
         complete.chapters = vec![AudiobookChapter { title: "A descriptive chapter".into(), start_ms: 0, end_ms: 600_000 }];
-        let result = finish(&request, vec![missing, complete], true, vec!["Audible HTTP 503".into()]).await;
+        let result = finish(&request, vec![missing.clone(), complete.clone()], true, vec!["Audible HTTP 503".into()], contract::selection::select(&request, &[missing, complete])).await;
         assert_eq!(result.status, LookupStatus::Unavailable);
         assert!(result.selected_asin.is_none());
         assert!(result.chapter_plan.is_none());

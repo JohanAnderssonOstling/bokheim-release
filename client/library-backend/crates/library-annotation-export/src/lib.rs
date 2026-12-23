@@ -67,28 +67,26 @@ pub fn plan(library_id: LibraryId, books: &[AnnotationExportBook], options: &Ann
                 if !format.supports_book(book.format) {
                     continue;
                 }
-                let path = if format == AnnotationExportFormat::Pdf {
-                    PathBuf::from(&placement.relative_path)
-                } else {
-                    let extension = match format {
-                        AnnotationExportFormat::Markdown => "md",
-                        AnnotationExportFormat::Foliate => "foliate.json",
-                        AnnotationExportFormat::Readest => "readest.json",
-                        AnnotationExportFormat::Pdf => unreachable!("PDFs use their existing path"),
-                    };
-                    let stem = file_stem(&book.metadata.title);
-                    let folder = options.destination.join(parent);
-                    let mut candidate = folder.join(format!("{stem}.{extension}"));
-                    let mut index = 2;
-                    while names.contains(&candidate.to_string_lossy().to_lowercase()) {
-                        candidate = folder.join(format!("{stem} ({index}).{extension}"));
-                        index += 1;
-                    }
-                    candidate
+                let extension = match format {
+                    AnnotationExportFormat::Pdf => None,
+                    AnnotationExportFormat::Markdown => Some("md"),
+                    AnnotationExportFormat::Foliate => Some("foliate.json"),
+                    AnnotationExportFormat::Readest => Some("readest.json"),
                 };
-                if format != AnnotationExportFormat::Pdf && !names.insert(path.to_string_lossy().to_lowercase()) {
-                    return Err(io::Error::other("two exports have the same destination"));
-                }
+                let path = match extension {
+                    None => PathBuf::from(&placement.relative_path),
+                    Some(extension) => {
+                        let stem = file_stem(&book.metadata.title);
+                        let folder = options.destination.join(parent);
+                        let mut candidate = folder.join(format!("{stem}.{extension}"));
+                        let mut index = 2;
+                        while !names.insert(candidate.to_string_lossy().to_lowercase()) {
+                            candidate = folder.join(format!("{stem} ({index}).{extension}"));
+                            index += 1;
+                        }
+                        candidate
+                    }
+                };
                 items.push(AnnotationExportDestination { book_id: book.book_id, directory_id: placement.directory_id, format, path });
             }
         }

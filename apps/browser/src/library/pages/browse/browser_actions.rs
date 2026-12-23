@@ -33,7 +33,11 @@ impl BrowserActions {
             if let Err(error) = crate::library::services::browser::open(library, preferences).await {
                 let fallback = "";
                 #[cfg(not(target_arch = "wasm32"))]
-                let fallback = if std::iter::successors(Some(error.as_ref() as &(dyn std::error::Error + 'static)), |error| error.source()).any(|cause| cause.is::<embedded_browser::WebViewMissing>()) { text!(common::the_system_browser_component_is_missing_install_webkitgtk_4_1_then_reopen) } else { fallback };
+                let fallback = if std::iter::successors(Some(error.as_ref() as &(dyn std::error::Error + 'static)), |error| error.source()).any(|cause| cause.is::<embedded_browser::WebViewMissing>()) {
+                    text!(common::the_system_browser_component_is_missing_install_webkitgtk_4_1_then_reopen)
+                } else {
+                    fallback
+                };
                 let _ = actions.update_in(cx, |_, window, cx| notify_error("browser-open-error", format!(text!(browse::could_not_open_the_browser), user_facing_error(&error, fallback)), window, cx));
             }
         })

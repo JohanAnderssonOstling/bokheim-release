@@ -15,48 +15,37 @@ pub mod facts;
 pub use facts::EnrichmentCandidate;
 
 impl Database {
-    pub fn thumbnail_book_format(&self, hash: BookId) -> Result<Option<BookFormat>, DatabaseError> {
-        let format = first_column::<Option<i64>>(|read| self.connection.thumbnail_local_format(&hash, read))?;
+    /// The format of a placed book whose local thumbnail generation is pending.
+    pub fn pending_thumbnail_format(&self, hash: BookId) -> Result<Option<BookFormat>, DatabaseError> {
+        let format = first_column::<Option<i64>>(|read| self.connection.pending_thumbnail_format(&hash, read))?;
         format.map(|format| format.and_then(BookFormat::from_code).ok_or_else(|| DatabaseError::from("book format is missing"))).transpose()
     }
 
-    /// Finish local generation with a cover or a pending provider lookup.
-    pub fn complete_thumbnail_work(&self, hash: &BookId, has_cover: bool) -> Result<(), DatabaseError> {
+    /// Covers now stored here, whatever produced them.
+    pub fn record_covers_ready(&self, hashes: &[BookId]) -> Result<(), DatabaseError> {
+        let json = serde_json::to_string(hashes)?;
         self.write(|tx| {
-            tx.thumbnail_set_result(hash, if has_cover { "ready" } else { "lookup" })?;
-            if has_cover {
+            tx.shared_record_covers_ready(json.as_str())?;
+            for hash in hashes {
                 tx.changed(CommittedChange::Cover(*hash));
             }
             Ok(())
         })
     }
 
-    /// Whether the server holds this book's cover.
-    pub fn server_has_cover(&self, hash: &BookId) -> Result<bool, DatabaseError> {
-        Ok(self.connection.thumbnail_has_remote(hash, |row| row.get(0))?)
+    /// Local generation found no cover in the book; providers are asked next.
+    pub fn thumbnail_without_cover(&self, hash: &BookId) -> Result<(), DatabaseError> {
+        self.connection.thumbnail_without_cover(hash)?;
+        Ok(())
     }
 
     /// Ends cover work without a cover made here.
     pub fn discard_thumbnail_work(&self, hash: &BookId) -> Result<(), DatabaseError> {
-        self.connection.thumbnail_discard(hash)?;
+        self.connection.shared_discard_thumbnail(hash)?;
         Ok(())
     }
 
-    /// The next page of books with a live placement after `after`, whose
-    /// cover presence on the server can be checked within an optional book scope.
-    pub fn thumbnail_remote_presence_candidates(&self, after: Option<&BookId>, scope: Option<&[BookId]>) -> Result<Vec<BookId>, DatabaseError> {
-        let scope = scope.map(serde_json::to_string).transpose()?;
-        Ok(query_rows(|read| self.connection.thumbnail_remote_presence_candidates(after, scope.as_deref(), read), |row| row.get::<_, BookId>(0))?)
-    }
-
-    pub fn request_missing_thumbnail(&self, hash: &BookId) -> Result<(), DatabaseError> {
-        self.connection.thumbnail_request_missing(hash)?;
-        Ok(())
-    }
-
-    /// Queues thumbnail recovery unconditionally.
-    /// Unlike [`Database::request_missing_thumbnail`], which only revives
-    /// finished work, this also covers books that never had a work row.
+    /// Queues cover work: an existing thumbnail is confirmed, otherwise one is made.
     pub fn shared_request_thumbnail(&self, hash: &BookId) -> Result<(), DatabaseError> {
         self.connection.shared_request_thumbnail(hash)?;
         Ok(())

@@ -1,22 +1,13 @@
 //! Pure subject and author resolution for enrichment results.
-use crate::MetadataError;
+use crate::{classification_similarity_keys, MetadataError};
 use book_model::BookSubject;
 use metadata_contract::matching::author_match_keys;
-use metadata_contract::{ClassificationMethod, ClassificationProvider, ClassificationScheme, EditionIdentityQuery, EvidenceScope, LookupStatus, RichWorkMetadataMatch, SiblingSubjectConsensus};
+use metadata_contract::{ClassificationMethod, ClassificationProvider, ClassificationScheme, EvidenceScope, LookupStatus, RichWorkMetadataMatch, SiblingSubjectConsensus};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use subject_projection::{unified_concept_exists, unified_concept_id, EDITION_SUBTREE_CONSENSUS_SOURCE, UNIFIED_SYSTEM_ID};
 
 pub fn merge_rich_matches(matches: &[RichWorkMetadataMatch]) -> RichWorkMetadataMatch {
     metadata_contract::merge_rich_work_matches(matches, classification_similarity_keys)
-}
-
-pub fn classification_similarity_keys(scheme: ClassificationScheme, notation: &str) -> Vec<String> {
-    let system_id = match scheme {
-        ClassificationScheme::LibraryOfCongress => subject_projection::LCC_SYSTEM_ID,
-        ClassificationScheme::Bisac => subject_projection::BISAC_SYSTEM_ID,
-        _ => return Vec::new(),
-    };
-    subject_projection::unified_subject_similarity_keys(system_id, notation)
 }
 
 pub fn rich_subjects(matched: &RichWorkMetadataMatch) -> Result<Vec<BookSubject>, String> {
@@ -198,26 +189,4 @@ pub(crate) fn match_author_resolutions(credits: &[(usize, &str)], remote: &[meta
         resolutions.push(AuthorResolution { position, name: matched.name.clone().unwrap_or_else(|| credit_name.to_owned()), external_id });
     }
     resolutions
-}
-
-pub fn classification_only_fallback(query: &EditionIdentityQuery, matched: metadata_contract::EditionIdentityMatch) -> Option<RichWorkMetadataMatch> {
-    use metadata_contract::matching::matching_edition_author_count;
-    if matching_edition_author_count(query, &matched) == 0 {
-        return None;
-    }
-    let mut classifications = matched.classifications;
-    classifications.retain(|c| metadata_contract::classification_consensus_notation(c.scheme, &c.notation).is_some());
-    if classifications.is_empty() {
-        return None;
-    }
-    for classification in &mut classifications {
-        classification.source = EvidenceScope::Work;
-        classification.evidence.push(metadata_contract::ClassificationEvidence {
-            method: ClassificationMethod::LocalTitleAuthorAfterIsbnMiss,
-            isbn13: matched.canonical_isbn13.clone(),
-            open_library_work_id: matched.open_library_work_id.clone().unwrap_or_default(),
-            open_library_edition_id: matched.open_library_edition_id.clone(),
-        });
-    }
-    Some(RichWorkMetadataMatch { open_library_work_id: None, exact_edition_ids: Vec::new(), classifications, authors: Vec::new(), description: None, subjects: Vec::new() })
 }

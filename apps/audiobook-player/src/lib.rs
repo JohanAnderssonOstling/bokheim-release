@@ -4,6 +4,7 @@ use ui_components::normal_button;
 
 pub use audio_playback::{PlaybackBackend, PlaybackEvent, PlaybackStatus};
 use gpui_component::Selectable;
+use gpui_component::button::ButtonGroup;
 use operation_failure::OperationError as PlaybackError;
 use ui_text::text;
 use ui_components::settings_control_size_rem;
@@ -258,7 +259,7 @@ pub fn sleep_menu(armed: bool) -> PlaybackMenu<SleepChoice> {
             PlaybackChoice { id: choice.id(), label: choice.label(), checked: false, value: choice, short_label: Some(short_label.into()) }
         })
         .collect();
-    PlaybackMenu { id: "sleep", title: text!(common::sleep_timer), choices, presets: true, below: Vec::new(), heading: None }
+    PlaybackMenu { id: "sleep", title: text!(common::sleep_timer), choices, presets: true, below: Vec::new(), heading: Some(text!(common::sleep_timer)) }
 }
 
 pub fn speed_button(id: &'static str, rate: f64, theme: ui_components::BrowserTheme) -> Button {
@@ -311,15 +312,14 @@ impl<T: Copy + 'static> PlaybackMenu<T> {
         }
     }
 
-    /// A single horizontal row of equal square presets, under an optional
-    /// small-caps title. Larger text can scroll the row horizontally instead
-    /// of shrinking or wrapping the controls.
+    /// Presets fill the row and keep enough width for their labels and padding.
+    /// Larger text can scroll horizontally instead of shrinking the controls.
     fn preset_row<H: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(id: &str, title: Option<&'static str>, choices: &[PlaybackChoice<T>], choose: impl Fn(usize, T) -> H, theme: ui_components::BrowserTheme) -> gpui::AnyElement {
         let buttons = choices.iter().enumerate().map(|(index, choice)| {
             let label = choice.short_label.clone().unwrap_or_else(|| choice.label.clone());
-            let button = ui_components::playback_secondary_button(normal_button(choice.id.clone()))
+            let button = normal_button(choice.id.clone()).h(rems(settings_control_size_rem())).min_w(rems(settings_control_size_rem())).px(rems(0.5)).flex_grow(1.0).flex_shrink_0()
                 .border_color(if choice.checked { theme.accent } else { theme.rule })
-                .tooltip(choice.label.clone())
+                .when(choice.short_label.is_some(), |button| button.tooltip(choice.label.clone()))
                 .debug_selector({
                     let id = choice.id.to_string();
                     move || id.clone()
@@ -334,7 +334,7 @@ impl<T: Copy + 'static> PlaybackMenu<T> {
             .p(px(ui_components::SPACE_MD))
             .overflow_x_scroll()
             .children(title.map(|title| ui_components::settings_legend(title, theme).h(rems(PRESET_TITLE_HEIGHT_REM)).mb(px(ui_components::SPACE_XS))))
-            .child(ui_components::row(0.0).w_full().min_w(rems(choices.len() as f32 * (settings_control_size_rem() + 0.25) + 0.25)).justify_evenly().children(buttons))
+            .child(ButtonGroup::new(SharedString::from(format!("{id}-choices"))).w_full().children(buttons))
             .into_any_element()
     }
 
@@ -381,18 +381,16 @@ impl<T: Copy + 'static> PlaybackMenu<T> {
                 .size(px(height))
                 .resizable(false)
                 .p_0()
-                .pl(safe_area.left)
-                .pr(safe_area.right)
                 .bg(theme.page_bg)
                 .border_color(theme.border)
-                .child(div().w_full().flex().flex_col().border_t_1().border_color(theme.rule).child(content).child(div().h(safe_area.bottom).flex_none()))
+                .child(div().w_full().flex().flex_col().border_t_1().border_color(theme.rule).child(content))
         });
     }
 
     fn dropdown(self, mut menu: PopupMenu, choose: impl Fn(T, &mut App) + Clone + 'static) -> PopupMenu {
         if self.presets {
             let titled = !self.below.is_empty();
-            menu = menu.min_w(px(320.0));
+            menu = menu.min_w(px(320.0)).when_some(self.heading, |menu, heading| menu.label(heading));
             for row in self.rows() {
                 let title = titled.then_some(row.title);
                 let selected = Rc::new(Cell::new(row.choices.iter().position(|choice| choice.checked).unwrap_or(0)));
@@ -500,11 +498,18 @@ fn same_rate(left: f64, right: f64) -> bool {
 }
 
 fn format_time(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    let hours = seconds / 3600;
-    let minutes = (seconds % 3600) / 60;
-    let seconds = seconds % 60;
-    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
+    #[cfg(feature = "kobo")]
+    {
+        format!(text!(audiobook::min), duration.as_secs() / 60)
+    }
+    #[cfg(not(feature = "kobo"))]
+    {
+        let seconds = duration.as_secs();
+        let hours = seconds / 3600;
+        let minutes = (seconds % 3600) / 60;
+        let seconds = seconds % 60;
+        if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
+    }
 }
 
 fn chapter_display_title(title: &str) -> String {

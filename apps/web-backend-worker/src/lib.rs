@@ -67,12 +67,7 @@ async fn initialize() -> Result<(), JsValue> {
                 if !source.is_undefined() {
                     connect(&source).await?;
                 }
-                if matches!(&request,
-                    Ok(CpuRequest::Book {
-                        task: BookTask::Thumbnail { extension }, ..
-                    }) if extension == "pdf")
-                    || matches!(&request, Ok(CpuRequest::Book { task: BookTask::Inspect { format: BookFormat::Pdf, .. } | BookTask::TextMatches { format: BookFormat::Pdf, .. } | BookTask::IndexText { format: BookFormat::Pdf }, .. }))
-                {
+                if matches!(&request, Ok(CpuRequest::Book { task: BookTask::Thumbnail { format: BookFormat::Pdf } | BookTask::Inspect { format: BookFormat::Pdf, .. } | BookTask::TextMatches { format: BookFormat::Pdf, .. } | BookTask::IndexText { format: BookFormat::Pdf }, .. })) {
                     initialize_pdfium().await?;
                 }
                 // Inspection checks subject codes against the taxonomy. This

@@ -60,10 +60,7 @@ impl UiSession {
         };
         match serde_json::from_slice::<Self>(&bytes) {
             Ok(session) if session.version == SESSION_VERSION => session,
-            Ok(_) => {
-                log::warn!("ignoring GPUI session with an unsupported version");
-                Self::default()
-            }
+            Ok(_) => Self::default(),
             Err(error) => {
                 log::warn!("failed to read GPUI session: {error}");
                 Self::default()

@@ -45,17 +45,6 @@ impl Database {
         })
     }
 
-    /// Metadata remains available for cloud books without a local file.
-    pub fn book_storage_titles(&self, books: &[BookId]) -> Result<Vec<(BookId, String)>, DatabaseError> {
-        let requested = serde_json::to_string(books)?;
-        let mut query = self.connection.prepare_cached(
-            "SELECT b.content_hash, COALESCE(NULLIF(trim(b.title),''),
-                (SELECT NULLIF(bd.file_name,'') FROM book_dir bd WHERE bd.book_row_id=b.row_id ORDER BY bd.deleted_at IS NOT NULL,bd.dir_id LIMIT 1))
-             FROM json_each(?1) requested JOIN book b ON b.content_hash=unhex(requested.value)",
-        )?;
-        Ok(query.query_map([requested], |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?.unwrap_or_default())))?.collect::<Result<_, _>>()?)
-    }
-
     /// Distinct local books, including books awaiting file replay.
     /// Remote presence lets the account avoid charging shared books twice.
     pub fn cloud_quota_books(&self) -> Result<Vec<CloudQuotaBook>, DatabaseError> {

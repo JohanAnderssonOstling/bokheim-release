@@ -7,7 +7,7 @@ use gpui::{App, Div, Window, rems};
 use reader_types::ReadingRulerStyle;
 use ui_text::text;
 
-use crate::{BrowserTheme, SettingsControlWidth, settings_field, settings_fields, settings_section, settings_stepper, settings_stepper_button};
+use crate::{BrowserTheme, SettingsControlWidth, settings_field, settings_fields, settings_fieldset, settings_stepper, settings_stepper_button};
 
 pub struct ReadingRulerState {
     pub current: ReadingRulerStyle,
@@ -39,5 +39,5 @@ pub fn reading_ruler_controls(state: ReadingRulerState, theme: BrowserTheme, on_
         settings_stepper_button("reader-ruler-more-lines", "+", !enabled || lines == 5).on_click(move |_, window, cx| on_lines(lines + 1, window, cx)),
         theme,
     ));
-    settings_section(theme).child(settings_fields().child(style.flex_grow(2.0).flex_shrink(1.0).flex_basis(rems(20.0)).min_w_0().max_w_full()).child(count.flex_1().flex_basis(rems(11.0)).min_w_0().max_w_full()))
+    settings_fieldset(text!(reader::reading_aids), theme).child(settings_fields().child(style.flex_grow(2.0).flex_shrink(1.0).flex_basis(rems(20.0)).min_w_0().max_w_full()).child(count.flex_1().flex_basis(rems(11.0)).min_w_0().max_w_full()))
 }

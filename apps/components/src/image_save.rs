@@ -5,6 +5,11 @@ use gpui::{App, FileDialogFilter, Image, Window};
 use gpui_component::{WindowExt, notification::Notification};
 use ui_text::text;
 
+/// Kobo's clipboard lives only in the app, which has nowhere to paste an image.
+pub fn image_copying_available() -> bool {
+    !cfg!(feature = "kobo")
+}
+
 pub fn image_saving_available() -> bool {
     !cfg!(any(target_family = "wasm", target_os = "android", target_os = "ios", feature = "mobile", feature = "kobo"))
 }

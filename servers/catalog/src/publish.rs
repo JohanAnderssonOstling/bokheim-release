@@ -1,13 +1,13 @@
 //! Builds the snapshot clients attach, and the files they download.
 use crate::{covers::CoverAssets, curation};
-use book_model::{AUTHOR_MARC_RELATOR_CODE, AuthorId, BookDetails, BookRecord, base_language, browse_text};
+use book_model::{AUTHOR_MARC_RELATOR_CODE, AuthorId, BookDetails, BookRecord, BookSubject, base_language, browse_text};
 use metadata_contract::catalog::{SCHEMA, source_evidence, source_priority};
 use metadata_contract::matching::author_match_keys;
 use reqwest::Url;
 use rusqlite::{Connection, OpenFlags, params, types::ValueRef};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use subject_projection::{UNIFIED_PROJECTION_VERSION, project_subject_codes, project_subject_concepts, unified_taxonomy_revision_id};
+use subject_projection::{CATALOG_CONCEPT_SOURCE, UNIFIED_PROJECTION_VERSION, UNIFIED_SYSTEM_ID, project_subject_codes, project_subject_concepts, unified_taxonomy_revision_id};
 
 mod compression;
 
@@ -86,12 +86,24 @@ fn store_evidence(db: &Connection, sources: &mut BTreeMap<String, i64>, source: 
 
 fn store_metadata(db: &Connection, key: &str, metadata: &BookDetails) -> Result<(), String> {
     let key = book_id(db, key)?;
-    db.execute("INSERT INTO book_metadata(book_row_id,metadata) VALUES(?1,?2)", params![key, metadata_contract::record_transport::encode_details_bytes(metadata).map_err(|error| error.to_string())?]).map_err(|error| error.to_string())?;
+    let codes = project_subject_codes(&metadata.book.subjects);
+    let concepts = project_subject_concepts(&codes).into_iter().map(|(_, concept)| concept).collect::<BTreeSet<_>>();
+    // Source headings and their provenance stay in curation; the record
+    // carries only concept references, labelled from the client taxonomy.
+    let mut metadata = metadata.clone();
+    metadata.book.subjects = concepts
+        .iter()
+        .map(|concept| {
+            let code = format!("concept:{concept}");
+            BookSubject::new(None, &code, CATALOG_CONCEPT_SOURCE, Some(UNIFIED_SYSTEM_ID.into()), Some(code.clone()))
+        })
+        .collect::<Result<_, _>>()
+        .map_err(|error| error.to_string())?;
+    db.execute("INSERT INTO book_metadata(book_row_id,metadata) VALUES(?1,?2)", params![key, metadata_contract::record_transport::encode_details_bytes(&metadata).map_err(|error| error.to_string())?]).map_err(|error| error.to_string())?;
     for language in &metadata.book.languages {
         db.prepare_cached("INSERT OR IGNORE INTO book_language(book_row_id,language) VALUES(?1,?2)").map_err(|error| error.to_string())?.execute(params![key, base_language(language.as_str())]).map_err(|error| error.to_string())?;
     }
-    let codes = project_subject_codes(&metadata.book.subjects);
-    for (_, concept) in project_subject_concepts(&codes) {
+    for concept in concepts {
         db.prepare_cached("INSERT OR IGNORE INTO book_concept(book_row_id,concept_id) VALUES(?1,?2)").map_err(|error| error.to_string())?.execute(params![key, concept]).map_err(|error| error.to_string())?;
     }
     Ok(())
@@ -209,7 +221,7 @@ pub fn publish(dir: &Path, db: &Connection, out: &Path, release_id: u64) -> Resu
         }
         total_file_bytes += file_bytes;
     }
-    let mut links = db.prepare("SELECT entry_key,source,entry_url,title,subtitle,record,CASE WHEN format=16 AND EXISTS(SELECT 1 FROM source_entry WHERE external_entry_key=external_book.entry_key AND json_extract(metadata,'$.audiobook_delivery')='external_download') THEN file_url END,format FROM external_book ORDER BY entry_key").map_err(|e| e.to_string())?;
+    let mut links = db.prepare("SELECT entry_key,source,entry_url,title,subtitle,record,CASE WHEN format<>16 OR EXISTS(SELECT 1 FROM source_entry WHERE external_entry_key=external_book.entry_key AND json_extract(metadata,'$.audiobook_delivery')='external_download') THEN file_url END,format FROM external_book ORDER BY entry_key").map_err(|e| e.to_string())?;
     let rows = links
         .query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?, row.get::<_, String>(5)?, row.get::<_, Option<String>>(6)?, row.get::<_, i64>(7)?))
@@ -475,7 +487,7 @@ mod tests {
         assert_eq!(url, "https://litteraturbanken.se/book/info");
         let (format, download): (i64, Option<String>) = snapshot.query_row("SELECT format,download_url FROM external_book", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         assert_eq!(format, BookFormat::Epub as i64);
-        assert!(download.is_none());
+        assert_eq!(download.as_deref(), Some("https://litteraturbanken.se/book.epub"));
         assert_eq!(title, record.title);
         assert_eq!(description, record.description);
         assert_eq!(std::fs::read_dir(out.join("books")).unwrap().count(), 1);

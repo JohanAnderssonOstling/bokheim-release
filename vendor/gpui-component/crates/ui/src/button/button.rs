@@ -358,6 +358,13 @@ impl Button {
         self
     }
 
+    /// Remove a tooltip supplied by a shared button builder.
+    pub fn without_tooltip(mut self) -> Self {
+        self.tooltip = None;
+        self.tooltip_builder = None;
+        self
+    }
+
     /// Set the tooltip of the button with action to show keybinding.
     pub fn tooltip_with_action(
         mut self,

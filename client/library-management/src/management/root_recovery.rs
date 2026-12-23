@@ -35,4 +35,16 @@ impl LibraryService {
         self.send_library_list_changed();
         Ok(())
     }
+
+    /// Settle every open library before its storage is handed to another
+    /// computer. The service then stays shut down; the app exits next.
+    pub async fn close_for_storage_export(self: &Arc<Self>) -> Result<(), ManagementError> {
+        let _location = self.config.library_location_lock.lock().await;
+        let _opening = self.opening.lock().await;
+        for handle in self.open_handles() {
+            handle.close_for_root_change(LibraryBusyReason::ConnectingToComputer).await?;
+        }
+        self.shutdown();
+        Ok(())
+    }
 }

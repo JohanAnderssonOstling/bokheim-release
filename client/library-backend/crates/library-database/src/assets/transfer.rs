@@ -1,4 +1,5 @@
 use super::TransfersSql;
+use crate::shared_sql::SharedSql;
 use crate::CommittedChange;
 use crate::books::audiobook::{chapters_from_navigation, track_title_hints};
 use crate::placements::{directory_exists_in, live_book_placements_in, live_file_name, occupied_file_names_in, parse_dir_id};
@@ -55,34 +56,23 @@ impl Database {
         query_rows(|read| self.connection.pending_thumbnail_downloads(after, limit, read), |row| row.get(0)).map_err(Into::into)
     }
 
-    /// Covers the server holds.
+    /// Covers the server holds, in one statement whatever their number.
     pub fn record_server_covers(&self, hashes: &[BookId]) -> Result<(), DatabaseError> {
-        self.record_cover_presence(hashes, &[])
-    }
-
-    /// Present and missing hashes from one validated response, written atomically.
-    pub fn record_cover_presence(&self, present: &[BookId], missing: &[BookId]) -> Result<(), DatabaseError> {
-        let present = serde_json::to_string(present)?;
-        let missing = serde_json::to_string(missing)?;
+        let hashes = serde_json::to_string(hashes)?;
         self.write(|transaction| {
-            // One statement per set keeps SQL preparation and Rust/SQLite calls
-            // independent of response size. Unchanged facts produce no writes.
-            transaction.record_cover_presence_present(present.as_str())?;
-            transaction.record_cover_presence_missing(missing.as_str())?;
+            transaction.record_cover_presence_present(hashes.as_str())?;
             Ok(())
         })
     }
 
-    /// One cover download batch: covers now ready here, the ones among them
-    /// that came from the server, and covers the server does not have.
-    pub fn complete_cover_downloads(&self, ready: &[BookId], received: &[BookId], missing: &[BookId]) -> Result<(), DatabaseError> {
+    /// One cover download batch: covers now ready here, and the ones among
+    /// them that came from the server.
+    pub fn complete_cover_downloads(&self, ready: &[BookId], received: &[BookId]) -> Result<(), DatabaseError> {
         let ready_json = serde_json::to_string(ready)?;
         let received = serde_json::to_string(received)?;
-        let missing = serde_json::to_string(missing)?;
         self.write(|transaction| {
             transaction.record_cover_presence_present(received.as_str())?;
-            transaction.complete_cover_downloads_ready(ready_json.as_str())?;
-            transaction.record_cover_presence_missing(missing.as_str())?;
+            transaction.shared_record_covers_ready(ready_json.as_str())?;
             for book in ready {
                 transaction.changed(CommittedChange::Cover(*book));
             }

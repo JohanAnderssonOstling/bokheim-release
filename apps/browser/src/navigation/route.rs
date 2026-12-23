@@ -34,6 +34,7 @@ library_routes! {
     Home => (text!(browse::home), House, Home),
     Books => (text!(browse::books), BookOpen, Books),
     Authors => (text!(browse::authors), User, Author),
+    Collections => (text!(browse::series), Stack, Collection),
     Folders => (text!(browse::folders), Folder, Folder),
     Subjects => (text!(browse::subjects), Tags, Subject),
     Catalog => (text!(browse::catalog), Building2, Catalog),

@@ -1,7 +1,7 @@
 use crate::query::run_database;
 use crate::serve::ServiceState;
 use crate::*;
-use metadata_contract::books::{BOOKS_ROUTE, BookEnrichmentRequest, transport};
+use metadata_contract::books::{transport, BookEnrichmentRequest, BOOKS_ROUTE};
 pub fn app(service: MetadataService) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -15,8 +15,8 @@ pub fn app(service: MetadataService) -> Router {
         .with_state(service)
 }
 
-async fn description_capability(State(service): State<MetadataService>) -> (StatusCode, &'static str) {
-    if service.state.descriptions_available { (StatusCode::OK, "available") } else { (StatusCode::SERVICE_UNAVAILABLE, "snapshot has no descriptions") }
+async fn description_capability() -> (StatusCode, &'static str) {
+    (StatusCode::OK, "available")
 }
 
 async fn record_request_metrics(State(service): State<MetadataService>, request: Request, next: Next) -> Response {
@@ -55,15 +55,16 @@ async fn operational_stats(State(service): State<MetadataService>) -> Response {
 }
 
 fn load_operational_stats(state: &ServiceState) -> Result<serde_json::Value, MetadataError> {
-    let pool = state.pool.state();
+    let pool = state.resolver.state.pool.state();
     Ok(serde_json::json!({
         "status":"available","uptime_seconds":state.started_at.elapsed().as_secs(),
         "schema_version":state.schema_version,"dump_date":state.snapshot.dump_date,
         "built_at_ms":state.snapshot.imported_at_ms,"database_bytes":fs::metadata(&state.database).map_err(error)?.len(),
         "pool_connections":pool.connections,"pool_idle_connections":pool.idle_connections,
-        "work_lookup_available":state.works.is_some(),
-        "work_title_author_indexed":state.works.is_some(),
-        "work_editions_indexed":state.works.as_ref().is_some_and(|works| works.editions_indexed()),
+        "isbn_resolution":"direct_catalogue",
+        "work_lookup_available":true,
+        "work_title_author_indexed":true,
+        "work_editions_indexed":true,
         "processed_items":state.processed_items.load(Ordering::Relaxed),
         "item_processing_duration_ms":state.item_processing_duration_ms.load(Ordering::Relaxed),
         "endpoint_metrics":{"books":endpoint_metrics_snapshot(&state.books)}
@@ -108,9 +109,7 @@ async fn books(State(service): State<MetadataService>, headers: axum::http::Head
 }
 
 async fn works(State(service): State<MetadataService>, axum::Json(request): axum::Json<metadata_contract::works::WorkLookupRequest>) -> Response {
-    let Some(index) = service.state.works.clone() else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "work identity lookup requires BOKHEIM_METADATA_WORKS");
-    };
+    let index = service.state.works.clone();
     match tokio::task::spawn_blocking(move || index.resolve(request.queries)).await {
         Ok(Ok(results)) => axum::Json(metadata_contract::works::WorkLookupResponse { results }).into_response(),
         Ok(Err(error)) => api_error(StatusCode::BAD_REQUEST, &error.to_string()),
@@ -150,9 +149,7 @@ mod http_tests {
     async fn browser_preflight_and_invalid_request_reach_the_books_route() {
         let temporary = tempfile::tempdir().unwrap();
         let database = crate::build::tests::snapshot_from(temporary.path(), &[], &[], &[]);
-        let answers = temporary.path().join("answers.sqlite");
-        build_answers(&database, None, None, None, &answers).unwrap();
-        let service = MetadataService::open(&answers, &temporary.path().join("demand.sqlite")).unwrap();
+        let service = MetadataService::open(&database, &temporary.path().join("demand.sqlite")).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v4/books", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {

@@ -118,7 +118,7 @@ async fn cloud_storage_changes_preserve_identity_and_retry_failed_downloads() {
     backend.library_service.retire(&id);
     {
         let db = library_database::Database::open(&backend.registry.library_database_locator(&id, source.storage_locator())).unwrap();
-        db.record_remote_asset(library_model::BlobKind::Book, &remote).unwrap();
+        db.record_remote_book(&remote).unwrap();
         db.evict_local_book(&remote).unwrap();
         std::fs::remove_file(std::path::Path::new(source.storage_locator()).join("Remote.epub")).unwrap();
     }

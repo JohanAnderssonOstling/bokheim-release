@@ -108,9 +108,15 @@ message RejectedBlobManifestEntry {
   int32 reason = 2;
 }
 
+message OwnedBlob {
+  bytes book_id = 1;
+  uint64 size_bytes = 2;
+  bytes byte_checksum = 3;
+}
+
 message BlobManifestResponse {
   // Maximum entries: 4096.
-  repeated bytes owned = 1;
+  repeated OwnedBlob owned = 1;
   // Maximum entries: 4096.
   repeated bytes upload = 2;
   // Maximum entries: 4096.
@@ -135,8 +141,6 @@ message ThumbnailBatchDownloadRequest {
 message ThumbnailBatchDownloadResponse {
   // Maximum entries: 16.
   repeated ThumbnailBatchEntry thumbnails = 1;
-  // Maximum entries: 16.
-  repeated bytes missing = 2;
 }
 
 // Each HTTP body wraps one endpoint-specific message in payload.

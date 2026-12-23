@@ -5,6 +5,16 @@ CREATE TABLE IF NOT EXISTS book_metadata(
 ) STRICT;
 
 -- Base language codes used by browse filters.
+CREATE TABLE IF NOT EXISTS book_collection(
+    book_row_id INTEGER NOT NULL REFERENCES book(row_id) ON DELETE CASCADE,
+    collection_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    position TEXT,
+    PRIMARY KEY(book_row_id,collection_id)
+);
+CREATE INDEX IF NOT EXISTS book_collection_members ON book_collection(collection_id,book_row_id);
+
+-- Base language codes used by browse filters.
 create table if not exists book_language(
     book_row_id     INTEGER not null references book(row_id) on delete cascade,
     language        TEXT not null,

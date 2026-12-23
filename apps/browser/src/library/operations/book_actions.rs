@@ -111,7 +111,7 @@ impl BookCommands {
         let pending = matches!(state, DownloadState::Queued | DownloadState::Downloading(_));
         let activity = ui.backend().book_file_activity();
         let label = match state {
-            DownloadState::Downloaded => text!(browse::remove_download),
+            DownloadState::Downloaded => text!(browse::remove_local_download),
             DownloadState::Queued => text!(browse::queued_for_download),
             DownloadState::Downloading(_) => text!(browse::downloading),
             DownloadState::NotDownloaded => text!(browse::download_to_this_device),
@@ -179,10 +179,42 @@ impl BookCommands {
         if books.iter().any(|book| book.library_file().is_none()) {
             let not_offered = |book: &BookCardRow| matches!(book.source, BookSource::ExternalCatalog { downloadable: false, .. });
             let nothing_offered = books.iter().all(not_offered);
+            let mut actions = Vec::new();
+            if overlay && books.len() == 1 && (!not_offered(&books[0]) || self.ui.backend().catalog_book_held(books[0].source)) {
+                let (ui, book) = (self.ui.clone(), books[0].clone());
+                let audio = book.format_category == library_model::LibraryFileTypeFilter::Audiobook;
+                let icon: Icon = if audio { components::Headphones.into() } else { IconName::BookOpen.into() };
+                actions.push(
+                    SelectionAction::new("open", if audio { text!(browse::listen) } else { text!(browse::read) }, icon, move |window, cx| {
+                        let (ui, book) = (ui.clone(), book.clone());
+                        window
+                            .spawn(cx, async move |cx| {
+                                let result = ui.backend().catalog_existing_book(book.source).await;
+                                let id = match result {
+                                    Ok(Some(id)) => Some(id),
+                                    Ok(None) => {
+                                        let operation = ui.backend().submit_catalog_import(ROOT_DIR_ID, book.clone());
+                                        let report = present_import(operation, None, cx).await;
+                                        report.books.first().copied()
+                                    }
+                                    Err(error) => {
+                                        let _ = cx.update(|window, cx| notify_error("catalog-read-error", components::user_facing_error(&error, "Could not open this book"), window, cx));
+                                        None
+                                    }
+                                };
+                                if let Some(id) = id {
+                                    let _ = cx.update(|_, cx| ui.open_book_at(id, book.title, None, cx));
+                                }
+                            })
+                            .detach();
+                    })
+                    .disabled(adding || files_busy),
+                );
+            }
             let missing = books.into_iter().filter(|book| !self.ui.backend().catalog_book_held(book.source) && !not_offered(book)).collect::<Vec<_>>();
             let mut action = if missing.is_empty() {
                 if overlay {
-                    return Vec::new();
+                    return actions;
                 }
                 let label = if nothing_offered { text!(browse::not_offered_for_download) } else { text!(browse::in_your_library) };
                 SelectionAction::download(label, IconName::Info, |_, _| {}).disabled(true)
@@ -197,7 +229,8 @@ impl BookCommands {
                 self.catalog_download_action(Vec::new(), missing).with_label(label).disabled(adding || files_busy)
             };
             action.id = "add";
-            return vec![action];
+            actions.push(action);
+            return actions;
         }
         let hashes = books.iter().filter_map(|book| book.library_file()).collect::<Vec<_>>();
         let downloaded = books
@@ -256,6 +289,7 @@ impl BookCommands {
                 SelectionAction::new("remove-download", text!(browse::remove_download), IconName::HardDrive, move |_, cx| {
                     run_book_command(ui.clone(), BookCommand::RemoveDownload, downloaded.clone(), cx);
                 })
+                .with_tooltip(text!(browse::remove_local_download))
                 .disabled(files_busy),
             );
         }

@@ -1,9 +1,9 @@
 use super::core::import_input_identity;
 use super::pipeline::{read_json_resumable_mapped, JsonBatchSizes};
 use super::sidecar::{SidecarBuilder, SidecarSpec};
-use crate::build::edition_descriptions::{index_path, VERSION};
-use crate::build::work_edition_index::identity;
-use crate::*;
+use crate::build::*;
+use crate::source::descriptions::{INDEX, VERSION};
+use crate::source::identity;
 
 #[derive(Deserialize)]
 struct DescriptionEditionRecord {
@@ -33,7 +33,7 @@ pub fn import_edition_descriptions(editions_path: &Path, source: &Path, record_l
     let imported = crate::build::read_connection(&source)?;
     crate::build::validate_source(&imported)?;
     let dump_date: String = imported.query_row("SELECT dump_date FROM snapshot WHERE singleton=1", [], |r| r.get(0)).map_err(error)?;
-    if crate::dump_date(editions_path).is_some_and(|date| date != dump_date) {
+    if crate::build::dump_date(editions_path).is_some_and(|date| date != dump_date) {
         return Err(MetadataError::from("edition dump date does not match the imported catalog"));
     }
     let input = import_input_identity(editions_path)?;
@@ -42,7 +42,7 @@ pub fn import_edition_descriptions(editions_path: &Path, source: &Path, record_l
         return Err(MetadataError::from("edition dump size or modification time does not match the catalog's pinned import input"));
     }
     drop(imported);
-    let output = index_path(&source);
+    let output = INDEX.path(&source);
     let mut builder = SidecarBuilder::open(editions_path, &output, &dump_date, record_limit, SidecarSpec::edition_descriptions())?;
     let c = builder.connection_mut();
     let saved: Option<(i64, i64, String)> = c.query_row("SELECT version,source_bytes,source_modified_ns FROM index_source WHERE singleton=1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().map_err(error)?;

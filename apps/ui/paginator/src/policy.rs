@@ -131,18 +131,7 @@ pub struct PaginatorGroupPolicy {
 
 impl PaginatorGroupPolicy {
     pub fn new(width: PaginatorWidthPolicy, sizing: PaginatorSizing, row_gap: Pixels) -> Self {
-        Self {
-            intrinsic: false,
-            width,
-            sizing,
-            row_gap: px(f32::from(row_gap).max(0.0)),
-            column_gap: px(COLUMN_GAP),
-            maximum_width: None,
-            minimum_columns: 1,
-            inset_edges: true,
-            edge_inset: Pixels::ZERO,
-            pack_start: false,
-        }
+        Self { intrinsic: false, width, sizing, row_gap: px(f32::from(row_gap).max(0.0)), column_gap: px(COLUMN_GAP), maximum_width: None, minimum_columns: 1, inset_edges: true, edge_inset: Pixels::ZERO, pack_start: false }
     }
 
     /// Wrap measured child widths with fixed gaps and no stretching.

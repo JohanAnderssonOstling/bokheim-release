@@ -16,6 +16,7 @@ pub mod subscriptions;
 // Concrete library features.
 pub(crate) mod book;
 mod browse;
+pub mod catalog;
 mod downloads;
 pub(crate) mod import;
 mod storage;
@@ -37,8 +38,8 @@ pub use book_access::{BookReader, BoxedBookReader};
 pub use browser_audiobook::BrowserAudiobook;
 pub use import::queue::ImportSelection;
 pub use import::{ImportOperation, ImportReport, ImportState};
-pub use library_database::sync_status::{LibrarySyncState, LibrarySyncStatus};
 pub use library_database::LibraryBrowseData;
+pub use library_database::sync_status::{LibrarySyncState, LibrarySyncStatus};
 pub use library_handle::LibraryHandle;
 pub use library_model::{BookDownloadStatus, DownloadProgress, DownloadState};
 pub use library_resources::LibraryOpenOptions;

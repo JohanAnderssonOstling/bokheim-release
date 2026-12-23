@@ -1,6 +1,6 @@
 //! Platform services and host initialization for application orchestration.
 //! Shared execution and storage primitives retain one implementation in the core.
-pub use client_platform_runtime_core::{byte_budget, coordinator, executor, file_storage, filesystem, profiling, protocol, task_scope, worker_lifecycle};
+pub use client_platform_runtime_core::{byte_budget, coordinator, executor, file_storage, filesystem, protocol, task_scope, worker_lifecycle};
 
 /// Conventional locations for hosts using shared desktop application data.
 #[cfg(feature = "host")]

@@ -10,18 +10,15 @@ pub struct GraphTree {
 }
 
 impl GraphTree {
-    /// Rejects empty trees, extra roots and parents outside breadth-first order.
-    pub fn new(parents: Vec<Option<usize>>) -> Result<Self, &'static str> {
-        if parents.first() != Some(&None) {
-            return Err("Graph must have a root at index zero");
-        }
+    /// `parents` must be breadth-first with the only root at index zero; the
+    /// caller builds it that way, so anything else is a bug.
+    pub fn new(parents: Vec<Option<usize>>) -> Self {
+        debug_assert_eq!(parents.first(), Some(&None), "graph root must be node zero");
         let mut first_child = vec![0; parents.len()];
         let mut previous = 0;
         for (node, parent) in parents.iter().enumerate().skip(1) {
-            let Some(parent) = *parent else { return Err("Each non-root graph node must have a parent") };
-            if parent >= node || parent < previous {
-                return Err("Graph parents must follow breadth-first order");
-            }
+            let parent = parent.expect("every non-root graph node has a parent");
+            debug_assert!(parent < node && parent >= previous, "graph parents follow breadth-first order");
             first_child[parent] += 1;
             previous = parent;
         }
@@ -31,7 +28,7 @@ impl GraphTree {
             *offset = next;
             next += count;
         }
-        Ok(Self { parents, first_child })
+        Self { parents, first_child }
     }
 
     pub(super) fn children(&self, node: usize) -> Range<usize> {
@@ -42,12 +39,11 @@ impl GraphTree {
         0..self.parents.len()
     }
 
-    /// The path from the root to `id`, both included.
-    pub fn ancestry(&self, id: usize) -> Option<Vec<usize>> {
-        self.parents.get(id)?;
+    /// The path from the root to node `id`, both included.
+    pub fn ancestry(&self, id: usize) -> Vec<usize> {
         let mut path: Vec<usize> = std::iter::successors(Some(id), |&node| self.parents[node]).collect();
         path.reverse();
-        Some(path)
+        path
     }
 }
 
@@ -56,16 +52,8 @@ mod tests {
     use super::GraphTree;
 
     #[test]
-    fn invalid_topologies_are_rejected_before_layout() {
-        for parents in [vec![], vec![Some(0)], vec![None, None], vec![None, Some(2)], vec![None, Some(1)], vec![None, Some(2), Some(1)]] {
-            assert!(GraphTree::new(parents).is_err());
-        }
-    }
-
-    #[test]
     fn breadth_first_nodes_have_a_bounded_path_to_the_root() {
-        let tree = GraphTree::new(vec![None, Some(0), Some(0), Some(1)]).unwrap();
-        assert_eq!(tree.ancestry(3), Some(vec![0, 1, 3]));
-        assert_eq!(tree.ancestry(4), None);
+        let tree = GraphTree::new(vec![None, Some(0), Some(0), Some(1)]);
+        assert_eq!(tree.ancestry(3), vec![0, 1, 3]);
     }
 }

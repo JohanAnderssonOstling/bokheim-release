@@ -84,12 +84,10 @@ pub async fn serve(config: ServerConfig, app: Router) -> Result<(), Box<dyn Erro
         #[cfg(unix)]
         Transport::Unix(path) => {
             let listener = bind_unix_socket(&path)?;
-            tracing::info!(socket = %path.display(), "serving HTTP through a trusted Unix-socket proxy boundary");
             let handle = axum_server::Handle::new();
             let shutdown_handle = handle.clone();
             tokio::spawn(async move {
                 shutdown_signal().await;
-                tracing::info!(timeout_seconds = GRACEFUL_SHUTDOWN_TIMEOUT.as_secs(), "stopping new connections and draining active requests");
                 shutdown_handle.graceful_shutdown(Some(GRACEFUL_SHUTDOWN_TIMEOUT));
             });
             axum_server::from_unix(listener)?.handle(handle).serve(app.into_make_service()).await?;

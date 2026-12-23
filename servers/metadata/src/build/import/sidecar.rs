@@ -1,8 +1,9 @@
 use super::core::{completed_phase, import_input_identity};
-use crate::{building_path, error, valid_dump_date, MetadataError, DESCRIPTION_IMPORT_CACHE_KIB};
-use rusqlite::{params, Connection};
+use crate::build::{DESCRIPTION_IMPORT_CACHE_KIB, building_path, output::OutputFile, valid_dump_date};
+use crate::{MetadataError, error};
+use rusqlite::{Connection, params};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const DESCRIPTION_SCHEMA: &str = "CREATE TABLE description_snapshot(
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -62,14 +63,24 @@ pub(super) struct SidecarSpec {
 }
 
 impl SidecarSpec {
+    pub(super) fn collections() -> Self {
+        Self {
+            name: "collections",
+            input_name: "editions",
+            builder_version: crate::source::collections::INDEX.version,
+            setting_table: "collection_import_setting",
+            input_table: "collection_import_input",
+            schema: crate::source::collections::SCHEMA,
+        }
+    }
     pub(super) fn edition_descriptions() -> Self {
         Self {
             name: "edition description",
             input_name: "editions",
-            builder_version: crate::build::edition_descriptions::VERSION,
+            builder_version: crate::source::descriptions::VERSION,
             setting_table: "description_import_setting",
             input_table: "description_import_input",
-            schema: crate::build::edition_descriptions::SCHEMA,
+            schema: crate::source::descriptions::SCHEMA,
         }
     }
 
@@ -78,15 +89,13 @@ impl SidecarSpec {
     }
 }
 
-pub(super) struct SidecarBuilder<'a> {
-    output_path: &'a Path,
-    building_path: PathBuf,
-    name: &'static str,
+pub(super) struct SidecarBuilder {
+    publication: OutputFile,
     connection: Connection,
 }
 
-impl<'a> SidecarBuilder<'a> {
-    pub(super) fn open(input_path: &Path, output_path: &'a Path, dump_date: &str, record_limit: Option<usize>, spec: SidecarSpec) -> Result<Self, MetadataError> {
+impl SidecarBuilder {
+    pub(super) fn open(input_path: &Path, output_path: &Path, dump_date: &str, record_limit: Option<usize>, spec: SidecarSpec) -> Result<Self, MetadataError> {
         if !valid_dump_date(dump_date) {
             return Err(MetadataError::from(format!("{} dump date must use YYYY-MM-DD", spec.name)));
         }
@@ -123,7 +132,7 @@ impl<'a> SidecarBuilder<'a> {
             let input_sql = format!("INSERT INTO {}(singleton,path,size_bytes,modified_ms) VALUES(1,?1,?2,?3)", spec.input_table);
             connection.execute(&input_sql, params![input.0, input.1, input.2]).map_err(error)?;
         }
-        Ok(Self { output_path, building_path, name: spec.name, connection })
+        Ok(Self { publication: OutputFile::resumable(output_path, building_path)?, connection })
     }
 
     pub(super) fn connection_mut(&mut self) -> &mut Connection {
@@ -136,20 +145,14 @@ impl<'a> SidecarBuilder<'a> {
         }
         finalize(&self.connection)?;
         self.connection.execute_batch("ANALYZE; PRAGMA optimize;").map_err(error)?;
-        let integrity: String = self.connection.query_row("PRAGMA integrity_check", (), |row| row.get(0)).map_err(error)?;
-        if integrity != "ok" {
-            return Err(MetadataError::from(format!("{} sidecar integrity check failed: {integrity}", self.name)));
-        }
+        self.publication.verify_integrity(&self.connection, true)?;
         self.connection.execute("INSERT INTO import_checkpoint(phase,records_read,completed) VALUES(?1,0,1)", [phase]).map_err(error)?;
         Ok(())
     }
 
     pub(super) fn publish(self) -> Result<(), MetadataError> {
         self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;").map_err(error)?;
-        drop(self.connection);
-        fs::rename(&self.building_path, self.output_path).map_err(error)?;
-        let size = fs::metadata(self.output_path).map_err(error)?.len();
-        println!("created {} sidecar {} ({size} bytes)", self.name, self.output_path.display());
+        self.publication.publish_verified(self.connection)?;
         Ok(())
     }
 }

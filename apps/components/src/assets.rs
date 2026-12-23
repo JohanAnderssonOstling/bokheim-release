@@ -8,8 +8,16 @@ const WIFI_OFF_ICON: &[u8] = include_bytes!("../../ui/design-tokens/assets/icon/
 const WIFI_ICON_PATH: &str = "icons/wifi.svg";
 const WIFI_ICON: &[u8] = include_bytes!("../../ui/design-tokens/assets/icon/wifi.svg");
 
-const DEVICE_CONTROL_ICONS: [(&str, &[u8]); 2] =
-    [("icons/wifi-toggle-on.svg", include_bytes!("../../ui/design-tokens/assets/icon/wifi-toggle-on.svg")), ("icons/wifi-toggle-off.svg", include_bytes!("../../ui/design-tokens/assets/icon/wifi-toggle-off.svg"))];
+const DEVICE_CONTROL_ICONS: [(&str, &[u8]); 3] = [
+    ("icons/wifi-toggle-on.svg", include_bytes!("../../ui/design-tokens/assets/icon/wifi-toggle-on.svg")),
+    ("icons/wifi-toggle-off.svg", include_bytes!("../../ui/design-tokens/assets/icon/wifi-toggle-off.svg")),
+    ("icons/wifi-disconnected.svg", include_bytes!("../../ui/design-tokens/assets/icon/wifi-disconnected.svg")),
+];
+
+const READER_WINDOW_ICONS: [(&str, &[u8]); 2] = [
+    ("icons/fullscreen.svg", include_bytes!("../../ui/design-tokens/assets/icon/fullscreen.svg")),
+    ("icons/exit-fullscreen.svg", include_bytes!("../../ui/design-tokens/assets/icon/exit-fullscreen.svg")),
+];
 
 const APP_ICON_PATH: &str = "icons/bokheim.svg";
 const APP_ICON: &[u8] = include_bytes!("../../ui/design-tokens/assets/icon/bokheim.svg");
@@ -55,7 +63,8 @@ const READER_SETTINGS_ICONS: [(&str, &[u8]); 24] = [
     ("icons/reader-settings/pdf-margins-show.svg", include_bytes!("../../ui/design-tokens/assets/reader-settings/pdf-margins-show.svg")),
     ("icons/reader-settings/pdf-margins-crop.svg", include_bytes!("../../ui/design-tokens/assets/reader-settings/pdf-margins-crop.svg")),
 ];
-const PHOSPHOR_LIGHT_ICONS: [(&str, &[u8]); 81] = [
+const PHOSPHOR_LIGHT_ICONS: [(&str, &[u8]); 84] = [
+    ("icons/speaker-high.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/speaker-high.svg")),
     ("icons/alarm.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/alarm.svg")),
     ("icons/arrow-down.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/arrow-down.svg")),
     ("icons/arrow-left.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/arrow-left.svg")),
@@ -92,6 +101,7 @@ const PHOSPHOR_LIGHT_ICONS: [(&str, &[u8]); 81] = [
     ("icons/eye.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/eye.svg")),
     ("icons/eye-off.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/eye-slash.svg")),
     ("icons/external-link.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/arrow-square-out.svg")),
+    ("icons/file.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/file-text.svg")),
     ("icons/folder.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/folder.svg")),
     ("icons/folder-open.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/folder-open.svg")),
     ("icons/globe.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/globe.svg")),
@@ -130,6 +140,7 @@ const PHOSPHOR_LIGHT_ICONS: [(&str, &[u8]); 81] = [
     ("icons/navigation/folder.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/folder.svg")),
     ("icons/navigation/asterisk.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/asterisk.svg")),
     ("icons/navigation/tags.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/tag.svg")),
+    ("icons/navigation/stack.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/stack.svg")),
     ("icons/navigation/user.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/user.svg")),
     ("icons/navigation/trash-2.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/trash.svg")),
     ("icons/navigation/building-2.svg", include_bytes!("../../ui/design-tokens/assets/phosphor-light/buildings.svg")),
@@ -205,7 +216,7 @@ impl AssetSource for Assets {
         if path == CLOUD_ICON_PATH {
             return Ok(Some(Cow::Borrowed(CLOUD_ICON)));
         }
-        if let Some((_, bytes)) = PHOSPHOR_LIGHT_ICONS.iter().chain(&TRANSPORT_ICONS).chain(&READER_SETTINGS_ICONS).chain(&DEVICE_CONTROL_ICONS).find(|(icon_path, _)| *icon_path == path) {
+        if let Some((_, bytes)) = PHOSPHOR_LIGHT_ICONS.iter().chain(&TRANSPORT_ICONS).chain(&READER_SETTINGS_ICONS).chain(&DEVICE_CONTROL_ICONS).chain(&READER_WINDOW_ICONS).find(|(icon_path, _)| *icon_path == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         if path == WIFI_OFF_ICON_PATH {
@@ -225,7 +236,7 @@ impl AssetSource for Assets {
         if CLOUD_ICON_PATH.starts_with(path) {
             assets.push(CLOUD_ICON_PATH.into());
         }
-        assets.extend(PHOSPHOR_LIGHT_ICONS.iter().chain(&TRANSPORT_ICONS).chain(&READER_SETTINGS_ICONS).chain(&DEVICE_CONTROL_ICONS).filter(|(icon_path, _)| icon_path.starts_with(path)).map(|(icon_path, _)| SharedString::from(*icon_path)));
+        assets.extend(PHOSPHOR_LIGHT_ICONS.iter().chain(&TRANSPORT_ICONS).chain(&READER_SETTINGS_ICONS).chain(&DEVICE_CONTROL_ICONS).chain(&READER_WINDOW_ICONS).filter(|(icon_path, _)| icon_path.starts_with(path)).map(|(icon_path, _)| SharedString::from(*icon_path)));
         if WIFI_OFF_ICON_PATH.starts_with(path) {
             assets.push(WIFI_OFF_ICON_PATH.into());
         }

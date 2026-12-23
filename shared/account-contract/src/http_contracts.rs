@@ -2,11 +2,7 @@
 use crate::http::encoding::Encoder;
 use crate::http::{Contract, Field, Kind, Schema, WireError, invalid, required};
 use crate::*;
-use content_address::BookId;
 use prost::Message;
-fn decode_book_id(bytes: &[u8]) -> Result<BookId, WireError> {
-    BookId::try_from(bytes).map_err(invalid)
-}
 #[derive(Clone, PartialEq, Message)]
 pub struct LibraryDefinitionProto {
     #[prost(bytes, tag = "1")]
@@ -291,32 +287,6 @@ impl Contract for LibraryStorageUsage {
     }
 }
 #[derive(Clone, PartialEq, Message)]
-pub struct BookStorageUsageProto {
-    #[prost(bytes, tag = "1")]
-    pub book_id: Vec<u8>,
-    #[prost(uint64, tag = "2")]
-    pub used_bytes: u64,
-}
-impl Schema for BookStorageUsageProto {
-    fn fields() -> &'static [Field] {
-        &[Field { tag: 1, kind: Kind::Bytes(32), count: 1 }, Field { tag: 2, kind: Kind::Varint(u64::MAX), count: 1 }]
-    }
-}
-impl Contract for BookStorageUsage {
-    type Proto = BookStorageUsageProto;
-    fn encode_fields(&self, encoder: &mut Encoder<'_>) -> Result<(), WireError> {
-        encoder.bytes(1, (&self.book_id).as_bytes())?;
-        {
-            let scalar = *(&self.used_bytes) as u64;
-            encoder.varint(2, scalar)?;
-        }
-        Ok(())
-    }
-    fn from_proto(value: Self::Proto) -> Result<Self, WireError> {
-        Ok(Self { book_id: decode_book_id(&value.book_id)?, used_bytes: value.used_bytes })
-    }
-}
-#[derive(Clone, PartialEq, Message)]
 pub struct AccountSnapshotResponseProto {
     #[prost(message, repeated, tag = "1")]
     pub libraries: Vec<LibraryDefinitionProto>,
@@ -359,96 +329,6 @@ impl Contract for AccountSnapshotResponse {
             storage: StorageUsage::from_proto(required(value.storage)?)?,
             library_storage: value.library_storage.into_iter().map(|item| Ok(LibraryStorageUsage::from_proto(item)?)).collect::<Result<_, WireError>>()?,
         })
-    }
-}
-#[derive(Clone, PartialEq, Message)]
-pub struct SessionSummaryProto {
-    #[prost(string, tag = "1")]
-    pub session_id: String,
-    #[prost(int64, tag = "2")]
-    pub created_at: i64,
-    #[prost(int64, tag = "3")]
-    pub expires_at: i64,
-    #[prost(bool, tag = "4")]
-    pub current: bool,
-}
-impl Schema for SessionSummaryProto {
-    fn fields() -> &'static [Field] {
-        &[Field { tag: 1, kind: Kind::Bytes(4096), count: 1 }, Field { tag: 2, kind: Kind::Varint(u64::MAX), count: 1 }, Field { tag: 3, kind: Kind::Varint(u64::MAX), count: 1 }, Field { tag: 4, kind: Kind::Varint(1), count: 1 }]
-    }
-}
-impl Contract for SessionSummary {
-    type Proto = SessionSummaryProto;
-    fn encode_fields(&self, encoder: &mut Encoder<'_>) -> Result<(), WireError> {
-        encoder.bytes(1, (&self.session_id).as_bytes())?;
-        {
-            let scalar = *(&self.created_at) as u64;
-            encoder.varint(2, scalar)?;
-        }
-        {
-            let scalar = *(&self.expires_at) as u64;
-            encoder.varint(3, scalar)?;
-        }
-        {
-            let scalar = *(&self.current) as u64;
-            encoder.varint(4, scalar)?;
-        }
-        Ok(())
-    }
-    fn from_proto(value: Self::Proto) -> Result<Self, WireError> {
-        Ok(Self { session_id: value.session_id, created_at: value.created_at, expires_at: value.expires_at, current: value.current })
-    }
-}
-#[derive(Clone, PartialEq, Message)]
-pub struct SessionRevocationProto {
-    #[prost(bool, tag = "1")]
-    pub revoked: bool,
-    #[prost(bool, tag = "2")]
-    pub signed_out: bool,
-}
-impl Schema for SessionRevocationProto {
-    fn fields() -> &'static [Field] {
-        &[Field { tag: 1, kind: Kind::Varint(1), count: 1 }, Field { tag: 2, kind: Kind::Varint(1), count: 1 }]
-    }
-}
-impl Contract for SessionRevocation {
-    type Proto = SessionRevocationProto;
-    fn encode_fields(&self, encoder: &mut Encoder<'_>) -> Result<(), WireError> {
-        {
-            let scalar = *(&self.revoked) as u64;
-            encoder.varint(1, scalar)?;
-        }
-        {
-            let scalar = *(&self.signed_out) as u64;
-            encoder.varint(2, scalar)?;
-        }
-        Ok(())
-    }
-    fn from_proto(value: Self::Proto) -> Result<Self, WireError> {
-        Ok(Self { revoked: value.revoked, signed_out: value.signed_out })
-    }
-}
-#[derive(Clone, PartialEq, Message)]
-pub struct OtherSessionsRevocationResponseProto {
-    #[prost(uint64, tag = "1")]
-    pub revoked: u64,
-}
-impl Schema for OtherSessionsRevocationResponseProto {
-    fn fields() -> &'static [Field] {
-        &[Field { tag: 1, kind: Kind::Varint(u64::MAX), count: 1 }]
-    }
-}
-impl Contract for OtherSessionsRevocationResponse {
-    type Proto = OtherSessionsRevocationResponseProto;
-    fn encode_fields(&self, encoder: &mut Encoder<'_>) -> Result<(), WireError> {
-        {
-            let scalar = *(&self.revoked) as u64;
-            encoder.varint(1, scalar)?;
-        }
-        Ok(())
-    }
-    fn from_proto(value: Self::Proto) -> Result<Self, WireError> {
-        Ok(Self { revoked: value.revoked })
     }
 }
 #[derive(Clone, PartialEq, Message)]

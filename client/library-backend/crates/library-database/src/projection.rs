@@ -7,6 +7,7 @@ use crate::annotations::AnnotationsSql;
 use crate::books::audiobook::AudiobookSql;
 use crate::books::toc::TocSql;
 use crate::registration::BookRegistrationSql;
+use crate::shared_sql::SharedSql;
 use crate::purge::remove_book;
 use crate::query_methods::{parse_uuid_column, query_rows, text_column};
 use crate::stored_document;
@@ -14,7 +15,6 @@ use crate::sync::SyncApplySql;
 use crate::sync::{nonnegative_u64, normalized_description, storage_i64, toc_entry_count};
 use crate::transactions::{ProjectionChanges, WriteTransaction};
 use book_model::{ReadProgress, RecurringScope, normalize_search_text};
-use client_platform_runtime::profiling::ProfileSpan;
 use content_address::BookId;
 use library_model::{DirId, ROOT_DIR_ID};
 use library_replica::storage;
@@ -26,7 +26,6 @@ pub(crate) use metadata::write_subject_projection;
 
 /// Project canonical winners inside the same transaction as their admission.
 pub(crate) fn project(tx: &WriteTransaction<'_>, changes: &ProjectionChanges) -> Result<(), DatabaseError> {
-    let _profile = ProfileSpan::new("metadata_projection", "transaction");
     if changes.is_empty() {
         return Ok(());
     }
@@ -68,7 +67,6 @@ pub(crate) fn project(tx: &WriteTransaction<'_>, changes: &ProjectionChanges) ->
             books.entry(hash?).or_default().insert("placement");
         }
     }
-    let loading = ProfileSpan::new("metadata_state_loading", "projection");
     let mut pending = Vec::with_capacity(books.len());
     for (hash, changed) in books {
         let full = changed.contains("book_projection");
@@ -77,10 +75,8 @@ pub(crate) fn project(tx: &WriteTransaction<'_>, changes: &ProjectionChanges) ->
         let values = rows.into_iter().map(|(bytes, time)| Ok((storage::decode(&bytes)?, nonnegative_u64(time, 1, "register timestamp")?))).collect::<Result<Vec<_>, DatabaseError>>()?;
         pending.push((hash, changed, values));
     }
-    drop(loading);
     // Canonical winners have already been admitted under this writer. Build
     // complete metadata sets, then write them together before reader documents.
-    let tables = ProfileSpan::new("metadata_tables", "projection");
     metadata::project(
         tx,
         pending.iter().filter_map(|(hash, changed, values)| {
@@ -88,12 +84,9 @@ pub(crate) fn project(tx: &WriteTransaction<'_>, changes: &ProjectionChanges) ->
             (needs_metadata && !book_is_purged(values)).then(|| (hash, book_addition(values)))
         }),
     )?;
-    drop(tables);
-    let documents = ProfileSpan::new("metadata_documents", "projection");
     for (hash, changed, values) in pending {
         project_book(tx, &hash, &values, &changed, &purged, &annotations)?;
     }
-    drop(documents);
     if let Some(scope) = &directory_scope {
         // Incomplete intents and referenced parents need hidden display rows.
         tx.execute(
@@ -288,10 +281,10 @@ fn project_book(tx: &WriteTransaction<'_>, hash: &BookId, values: &[(LibraryStat
         let was_deleted: bool = tx.projection_book_deleted(&hash, |row| row.get(0))?;
         tx.projection_set_book_lifecycle(hash, deleted_at, origin)?;
         if deleted_at.is_some() {
-            tx.projection_cancel_deleted_cover_work(&hash)?;
+            tx.shared_discard_thumbnail(hash)?;
             tx.projection_clear_deleted_downloads(&hash)?;
         } else if was_deleted {
-            tx.projection_restore_cover_work(&hash)?;
+            tx.shared_request_thumbnail(hash)?;
         }
     }
     if needs("reading_position") {

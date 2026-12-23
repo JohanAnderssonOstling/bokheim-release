@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, FocusHandle, IntoElement, MouseButton, Pixels, Point, Render, Size as GpuiSize, Subscription, Window, div, point, px};
 use gpui_component::Size;
 use gpui_component::table::{Column, ColumnSort, TableDelegate, TableState};
-use library_model::{BrowseBookSort, BrowseChipSort, FINISHED_PROGRESS_THRESHOLD};
+use library_model::{BrowseBookSort, BrowseChipSort, BrowseLocation, FINISHED_PROGRESS_THRESHOLD};
 use ui_components as components;
 use ui_text::text;
 
@@ -349,14 +349,16 @@ impl TableDelegate for BookTable {
                     components::browse_table_title(components::book_card_intrinsic_title(book.title.clone(), book.subtitle.as_deref(), width, window, cx), author, size, theme)
                 }
                 BrowseItem::Child { row, .. } => {
-                    let subtitle = if !self.has_field(Field::Size) && row.id.folder().is_some() {
+                    let subtitle = if matches!(row.id, BrowseLocation::RemoteCatalog(_)) {
+                        String::new()
+                    } else if !self.has_field(Field::Size) && row.id.folder().is_some() {
                         format!(text!(browse::book_count_with_size), Field::Size.text(&item), count = row.book_count)
                     } else {
                         format!(text!(browse::book_count), row.book_count)
                     };
                     components::browse_table_folder(
                         self.navigator.read(cx).kind.child_icon(),
-                        components::book_card_intrinsic_title(label.to_owned(), Some(&subtitle), (width - window.rem_size() - px(components::SPACE_SM)).max(px(1.0)), window, cx),
+                        components::book_card_intrinsic_title(label.to_owned(), (!subtitle.is_empty()).then_some(subtitle.as_str()), (width - window.rem_size() - px(components::SPACE_SM)).max(px(1.0)), window, cx),
                         window,
                     )
                 }

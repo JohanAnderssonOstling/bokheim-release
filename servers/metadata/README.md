@@ -1,15 +1,111 @@
-# Metadata answers
+# Metadata catalogue
 
-`metadata-server` imports dumps, builds immutable SQLite answers, serves
-`POST /v4/books`, and can fold archived provider evidence into builds.
-The server reads one answer file and writes a small demand database. Its only
-external provider is Audible; it neither reads LC/LT caches nor loads API keys.
+`metadata-server` resolves ISBNs from the imported SQLite catalogue and serves
+`POST /v4/books`. It does not build or read prepared ISBN answer databases.
+It retains the existing identity checks, classification priority, provenance,
+manual assignments, and bounded work-edition consensus. Policy `books_v47`
+causes clients to request enrichment under the direct-resolution policy.
+
+The `builder` feature adds dump import and index commands. Build the service
+without that feature to omit import code and dump-processing dependencies:
+
+```sh
+cargo build -p metadata-server --no-default-features --profile release-dev -j 13
+```
+
+## Prepare a catalogue
+
+```sh
+metadata-server import EDITIONS.gz WORKS.gz AUTHORS.gz /absolute/path/catalogue.sqlite
+# Optional: add extracted authority evidence to a new catalogue file.
+metadata-server import authorities /absolute/path/catalogue.sqlite EVIDENCE.sqlite /absolute/path/enriched.sqlite
+```
+
+Choose the final catalogue before building its indexes. Index paths are based on
+its canonical path. Indexes contain the source size and modification time;
+startup rejects missing or stale indexes. Keep catalogue files unchanged while
+the service uses them. All catalogue and index connections are read-only.
+
+New imports use builder schema 13. Edition and work titles are written during
+their main import phases. The unused `edition_work_classification` table is
+no longer built. Completed catalogues with builder schemas 9 through 12 remain
+supported. An unfinished import from an older builder cannot resume: remove
+its stale `.building` file, then restart with the same input dumps.
+
+```sh
+# Import also creates this supplement. Use this command for an older catalogue
+# or a copied/enriched catalogue that needs its own supplement.
+metadata-server import-edition-descriptions EDITIONS.gz /absolute/path/catalogue.sqlite
+metadata-server import-collections EDITIONS.gz WORKS.gz /absolute/path/catalogue.sqlite --series OTHER.gz
+metadata-server index-work-search /absolute/path/catalogue.sqlite
+metadata-server index-work-editions /absolute/path/catalogue.sqlite
+metadata-server index-authorities /absolute/path/catalogue.sqlite
+```
+
+The required files beside the catalogue are:
+
+- `.edition-descriptions.sqlite3`: edition descriptions indexed by work and ISBN.
+- `.collections.sqlite3`: collection memberships and edition/work/ISBN links.
+- `.work-search.sqlite3`: title and author lookup.
+- `.work-editions-v2.sqlite3`: bounded edition evidence and publication-year lookup.
+- `.authorities.sqlite3`: independent LC/Wikidata title evidence. This index can
+  be empty when the catalogue has no independent authority records.
+
+The authority index contains no ISBN answers or edition-candidate copies.
+A publisher/year match resolves any additional edition evidence directly,
+including the existing lowest-ISBN fallback. Optional archived provider rows
+retain LC-before-LibraryThing priority and the unique-identity checks.
+
+`build`, `reclassify`, `extend-edition-index`, and `index-work-classifications`
+are retired. Incremental answer updates, answer overlays, copied provider/build
+state, and answer-schema conversion are removed. Existing answer files are
+not required and are not changed by this code.
+
+## Run the service
+
+```sh
+BOKHEIM_METADATA_WORKS=/absolute/path/catalogue.sqlite \
+BOKHEIM_METADATA_DEMAND=/absolute/path/runtime-cache.sqlite \
+BOKHEIM_RUNTIME_TAXONOMY=/absolute/path/taxonomy.sqlite3 \
+metadata-server serve
+```
+
+`BOKHEIM_METADATA_DEMAND` is the writable runtime cache. It retains cover data
+and Audible responses. The setting keeps its existing name for compatibility. It must be separate from the
+catalogue, every index, and each optional supplement, including hard links.
+`BOKHEIM_METADATA_PROVIDERS` can name a read-only archived `provider_result`
+database. `BOKHEIM_METADATA_DESCRIPTION_DATABASE` can name a read-only work
+description/BISAC supplement from the same dump date.
+
+The catalogue, indexes, and configured supplements share one read-only
+connection pool. Each connection attaches the files at startup. All catalogue
+and supplement reads within a database operation use its checked-out connection.
+Optional inputs use a fixed query schema. ISBN work descriptions use the
+configured work supplement; title/author description fallback retains the
+catalogue's own work descriptions. Cache separation checks cover every attached
+file.
+
+`BOKHEIM_METADATA_ANSWERS` is no longer used. `BOKHEIM_METADATA_BIND` defaults
+to `127.0.0.1:8091`. A non-loopback HTTP listener requires
+`BOKHEIM_METADATA_ALLOW_PUBLIC_HTTP=true`; production uses a TLS reverse proxy.
+
+`POST /v4/books` uses the generated protobuf contract. `POST /v3/works` uses
+JSON title/author queries. Existing cover and audiobook routes remain available.
+`/health`, `/health/descriptions`, and `/internal/operations` provide operational
+information. Operations report the catalogue size and import time.
+
+The deployment scripts use `works-current.sqlite` and its required indexes.
+Run `deploy/provision-metadata-deploy.sh` as root to update the installed service
+and activation templates, then use `deploy/deploy-code.sh` for a prepared binary
+and taxonomy. Activation retains binary, service-unit, and taxonomy rollback.
+It does not select or modify an answer snapshot. Retain the old release files
+until the new service has been verified.
 
 ## Direct work lookup
 
 Work lookup searches title and author together, including works without
 classifications. Build its composite search index once from the immutable import
-file used for the answers, then configure that source:
+file used for serving, then configure that source:
 
 ```sh
 metadata-server index-work-search /absolute/path/authorities.sqlite
@@ -28,14 +124,13 @@ before accepting a match. The 4,096 candidate ceiling applies after title/author
 filtering. Queries requiring more than 512 author search keys abstain as ambiguous
 with truncation.
 
-The search artifact is required when a work source is configured. Startup checks
+The search artifact is required for serving. Startup checks
 its version and the source file size and modification time; a missing or stale
 index is rejected. Rebuild the artifact for changed sources or search-key rules.
-Index construction is offline, leaves the source read-only and does not rebuild
-ISBN answers. Work lookup never searches edition records.
+Index construction is offline, leaves the source read-only. Work lookup never searches edition records.
 
 Configure this environment variable for `serve` or `evaluate-subjects`; the import
-schema must be 9 or 10 and its dump date must match the answer snapshot. Keep the
+schema must be 9, 10, 11 or 12. Keep the
 source file immutable while it is served. Source imports retain works referenced
 by retained editions; lookup covers those imported works, not the entire Open
 Library work catalogue. All source connections are read-only and use bounded
@@ -54,7 +149,51 @@ Each result has `query_id`, `status`, `matched`, `candidates`, and
 records and conflicting full author names remain ambiguous; lookup does not
 invent an ISBN. A title/author search exceeding 4,096 candidates abstains with truncation;
 at most 64 review candidates are returned. Requests contain 1–128 queries.
-Without a configured work source, this endpoint returns HTTP 503.
+A complete indexed work source is required at startup.
+
+New imports also build collection index version 3. Supply `--series OTHER.gz`
+to `import` or `import-subject-editions` to include structured series names from
+Open Library's matching monthly **other** (or all-types) dump. Both the older
+`name` field and the newer `title` field are supported. No per-book API requests
+are needed. For an existing or copied source, run `import-collections` with the
+exact edition and work dumps pinned by that catalogue and `--series OTHER.gz`.
+Move any old version 1 or 2 collection index aside before rebuilding it.
+Use `--output INDEX.sqlite3` to build on a local disk while reading a mounted
+source. Copy the completed index beside the source before deployment.
+
+The command can resume an interrupted build. It checks all input identities,
+reads edition series even when the main ISBN/classification import omitted the
+edition, and joins work series references to their names. Missing series names
+are counted in the output and do not produce unnamed collections. Without a
+series dump, unresolved references prevent publication; rerun with `--series`
+to complete the same build. Names use the same parser as file ingestion, with
+no aliases. Positions are optional. Conflicts do not remove membership.
+
+Enrichment uses exact editions and siblings of one identified work. Conflicting
+ISBN and title work identities prevent sibling inheritance. The work's explicit
+`first_publish_date` becomes `first_publication_year` in book metadata, separate
+from the edition's `year`. It is not inferred from the oldest available edition.
+A first publication year later than the file's edition year is not added. The
+library upgrade schedules another enrichment pass for existing books. This
+change stores and syncs the first year; existing year displays and sorting still
+use the edition year.
+
+The same import now stores Open Library, Wikidata, OCLC, LCCN, Google Books,
+and Goodreads identifiers. IDs retain the scope of their source record: work
+or edition. Open Library IDs use the existing `openlibrary` identifier scheme;
+Wikidata IDs use `wikidata`. Both fit the existing custom-scheme wire format.
+Identifiers from local files remain first, with duplicates removed per scope.
+
+Edition language, publisher, and publication year fill empty file fields only.
+A unique edition must match an ISBN declared for the local book (`Scope::Book`).
+Related print ISBNs (`Scope::Edition`), Gutenberg references, ambiguous editions,
+and conflicting work identities cannot supply these fields or edition IDs.
+Edition identifiers are not borrowed from siblings. Publisher and year reads
+reuse the base catalogue's edition tables. Language references come from the
+new index. The matching other dump supplies ISO 639-1 mappings such as
+`eng` to `en` and `fre` to `fr`, so library filters use standard language tags.
+The library upgrade schedules another enrichment pass. No new HTTP or sync
+wire version is needed because these fields and identifier scopes already exist.
 
 The same lookup is available without running the HTTP server:
 
@@ -75,8 +214,8 @@ metadata-server index-work-editions authorities.sqlite
 
 This creates `authorities.sqlite.work-editions-v2.sqlite3` beside the canonical
 source path. Work lookup opens it automatically, validates the source size and
-modification time, and reports `work_editions_indexed` in operations. A stale
-index is rejected. Build a new index for each changed source; no answer rebuild
+modification time, and reports `work_editions_indexed` in operations. Missing or
+stale indexes are rejected. Build a new index for each changed source; no answer rebuild
 is needed. The source stays read-only. Index construction is offline and never
 runs inside a lookup. Classified editions are indexed directly by work, with
 their titles, subtitles, author credits, canonical ISBNs, years and LCC codes
@@ -112,277 +251,36 @@ Neither outcome restarts the broad edition-title search.
 Unmatched work titles and unresolved author conflicts never trigger a broad
 edition-title search. Edition records without a verified work are excluded from
 title/author recovery; translated edition titles absent from the work index also
-abstain. Independent LC/Wikidata authority lookup remains available. Without a
-configured work source, enrichment uses ISBN answers and independent authorities
-only. ISBN lookups still retain exact edition classifications, including editions
-without a work link. Policy `books_v34` removes the unscoped edition fallback.
+abstain. Independent LC/Wikidata authority lookup remains available. ISBN lookups retain
+exact edition classifications, including editions without a work link. Policy `books_v34` removes the unscoped edition fallback.
 Policy `books_v35` adds indexed edition access and bounded reference scans.
 Policy `books_v36` requires indexed title/author candidates for work lookup.
 Policy `books_v37` adds covering edition evidence and reuses author counts during
-voting. With a work source configured, the consensus taxonomy is prepared during
-startup before the service accepts requests, rather than on its first fallback.
+voting. The consensus taxonomy is prepared during startup before the service accepts requests.
 Alternative title readings run only after the primary lookup lacks supported
 subjects, one at a time, stopping at the first supported alternative.
 
 ```text
-OL / LC MARC / Wikidata + optional archived provider.sqlite + demand.sqlite
-    -> build -> answers-DATE.sqlite -> serve -> /v4/books
+OL / LC MARC / Wikidata -> imported catalogue + search indexes
+    -> direct resolution + optional archived provider.sqlite -> /v4/books
 ```
 
-## Import and build
 
-```sh
-cargo build --release -p metadata-server
-metadata-server import EDITIONS.txt.gz WORKS.txt.gz AUTHORS.txt.gz current.sqlite
-metadata-server import descriptions WORKS.txt.gz descriptions.sqlite 2026-09-01
-# Existing immutable catalogs can gain edition descriptions without a reimport:
-metadata-server import-edition-descriptions EDITIONS.txt.gz current.sqlite
-# Optional: the existing Python extraction/import tools produce LC MARC and
-# Wikidata supplements. Fold Wikidata into a COPY of the imported snapshot:
-cp current.sqlite authorities.sqlite
-metadata-server import authorities current.sqlite wikidata.sqlite authorities.sqlite
+## Enrichment policy and external providers
 
-BOKHEIM_METADATA_DESCRIPTION_DATABASE=descriptions.sqlite \
-BOKHEIM_METADATA_DEMAND=/var/lib/bokheim-metadata/demand.sqlite \
-metadata-server build authorities.sqlite - answers-2026-09-30.sqlite
-```
+ISBN and title/author results use the same subject selection and projection path.
+Readers share the classification loader and exact-edition versus declared-work
+priority rule. Identity checks and evidence scope remain explicit: an ISBN
+match, a verified title/author match, and sibling consensus have different
+requirements.
 
-Optional environment variables may be omitted. Pass `-` to omit archived provider
-input. The builder accepts Open Library import schemas 9, 10 and 11 and
-validates the sidecar dump date. Inputs must be complete, immutable dump files;
-archived provider results are read in one SQLite transaction.
-
-Schema 11 retains valid edition descriptions independently of ISBN/LCC admission.
-For existing catalogs,
-`import-edition-descriptions` reads the matching edition dump into
-`CANONICAL_SNAPSHOT_PATH.edition-descriptions.sqlite3`. This resumable import
-publishes the supplement atomically after an integrity check and pins it to the
-catalog's size and modification time. It stores only nonempty descriptions with
-ISBN and work indexes; editions with several distinct work links are eligible
-only for exact-ISBN lookup. Keep the supplement beside its catalog when deploying
-and restart the server after publication. A stale supplement is rejected at
-startup. The answer builder also reads this supplement and includes its identity
-when deciding whether previous answers can be reused.
-
-Policy `books_v38` adds verified title/author work descriptions. Policy `books_v39`
-adds edition descriptions when those works have no description: an exact ISBN is
-preferred, followed by editions linked to the verified work. Different nonempty
-descriptions abstain rather than selecting an arbitrary edition. An exact ISBN
-can supply a description without a work match. This fallback performs indexed
-local reads; it neither searches unrelated edition titles nor calls a provider.
-Existing file descriptions still take precedence when the client applies
-enrichment. Previously completed books need enrichment requested again to gain
-new descriptions.
-
-Policy `books_v40` honors the per-book `needs_description` request flag. Clients
-set it from whether the local book needs a description, without uploading its
-existing description. When false, the server skips shared ISBN-description reads
-and work/edition-description fallback and does not copy an Audible description.
-Other enrichment still runs. Omitted flags default to true for older clients.
-
-Every ISBN from the dumps, providers or demand is resolved without network I/O.
-ISBN lookup does not infer LCC by matching titles and authors across separate
-Open Library works.
-Provider results fill missing classification schemes while preserving existing LCC.
-Answers use JSON BLOBs with explicit references to shared work descriptions;
-edition keys and authority candidates preserve the existing scoring rules.
-The builder resolves 4,096 ISBNs per batch using indexed bulk queries, including
-LC metadata and provider evidence. Exact-edition LCC stays authoritative.
-Work-only LCC uses distinct classified edition records: each record votes once
-per top-level subtree, regardless of call-number variants. The denominator
-includes every retained edition with a parseable numeric LCC, including unmapped
-numbers; bare subclasses and unclassified editions do not vote. A primary subtree
-requires at least two records, 90% support and no secondary subtree above 10%.
-Imported numeric work codes may replace sibling variants only when all map below
-the root into that corroborated subtree. Otherwise the resolver retains supported
-sibling codes and compatible imported codes, preserving substantial secondary
-branches and unknown codes. With no corroborated primary subtree, a sibling code
-still needs two record votes, or the sole classified record; imported work codes
-remain available. Sparse evidence is not discarded for failing the percentage
-test. No raw work-code count limits eligibility, and later merges preserve LCC
-rather than re-filtering it by counts of code variants. ISBN answers and title
-candidates use the same policy. This agreement check does not prove semantic
-correctness, and retained edition records are not necessarily independent
-cataloging decisions. Existing published answers require a new build.
-The builder reuses
-prepared SQL statements and shared-description lookups and commits once per
-batch with SQLite's FULL durability setting.
-Selected work classifications, descriptions and BISAC share a build-local
-cache, bounded to 32 MiB of estimated allocations, including negative results.
-Edition indexing enumerates exact/work evidence owners and editions whose
-lowest ISBN has a classified answer, then loads their bibliographic fields.
-If title-author authority evidence is present, it conservatively visits all
-ISBN editions. Empty authority tables are skipped.
-OUT is published only after all tables, manifest and integrity checks succeed.
-An existing OUT is never overwritten.
-Import schema 10 retains editions with numeric LCC even when they have no valid
-ISBN. Older imports discarded their edition identity before title indexing.
-To recover those records from the same pinned dumps without replacing an
-existing source or resolving its ISBN answers again:
-
-```sh
-metadata-server import-subject-editions EDITIONS.txt.gz WORKS.txt.gz AUTHORS.txt.gz subject-editions.sqlite
-metadata-server extend-edition-index subject-editions.sqlite answers-current.sqlite answers-with-subject-editions.sqlite --limit 8192
-# Extend the measured batch to all remaining eligible editions:
-metadata-server extend-edition-index subject-editions.sqlite answers-with-subject-editions.sqlite answers-complete.sqlite
-```
-
-The import scans each compressed dump once, retains classified editions without
-ISBNs and their referenced works/authors, and checkpoints for resumption. Use
-complete dumps from the original dump date. An optional final record limit is
-for sampling only; such a limited import is not a complete source snapshot.
-The index command can also extend a full schema-10 source directly. It publishes
-only additions in a cumulative overlay, retaining the original answer base.
-Existing ISBN answers and authority indexes stay unchanged. Its optional
-`--limit` bounds visited editions; omitted, it processes all eligible additions.
-The JSON report separates source selection and indexing time and says whether
-all eligible editions were visited. Indexing still validates numeric LCC and
-uses normal title/author agreement and classification corroboration. Candidates
-without ISBNs keep edition/work IDs in subject evidence; their compatibility
-field `canonical_isbn13` is empty, and enrichment never attaches an empty ISBN
-or collapses distinct editions on that empty value. Lookup code must be updated
-before serving an index containing SQL NULL ISBNs. Build recipe 4 records the
-new candidate rules; earlier recipes require migration or a fresh build for
-normal provider updates.
-
-The JSON report includes ISBN count, answer JSON bytes, SQLite bytes, elapsed
-time and throughput, plus separate timings for preparation, lookup, providers,
-writing, edition indexing and authority indexing. Progress
-logs include edition counts and lookup, provider and write times so production
-measurements can guide further encoding or query changes.
-
-To update a compatible snapshot after provider or demand changes:
-
-```sh
-metadata-server build authorities.sqlite provider.sqlite answers-next.sqlite \
-    --previous answers-current.sqlite
-```
-
-Use the same optional description and demand environment variables.
-Full builds retain compact classification summaries, exact provider evidence,
-demand counts and immutable input identities for this comparison. Provider
-additions, edits and deletions are detected even if their timestamps are unchanged.
-The updater refreshes affected ISBNs and edition candidates and records demand
-count changes without resolving unchanged metadata. Authority data stays fixed
-with the imported input.
-
-To apply the work-classification rule directly to an existing full database:
-
-```sh
-metadata-server reclassify authorities.sqlite provider.sqlite answers-current.sqlite
-```
-
-This uses SQL updates in one WAL transaction. It checks work-derived LCC,
-writes changed answers, updates affected edition search entries, and folds
-pending provider/demand evidence into the same transaction.
-Descriptions, authors, non-LCC classifications and unchanged answer
-bytes are preserved. The whole transaction rolls back on failure. Server
-readers use ordinary SQLite `mode=ro`, so existing connections observe
-committed changes.
-Older servers using `immutable=1` must be replaced or stopped before maintenance.
-The deployed systemd services have `ProtectHome=read-only`. Run maintenance
-outside that sandbox. For the initial switch from DELETE journaling to WAL,
-stop long-lived readers, initialize readable WAL/SHM files through a writable
-maintenance connection, and start the read-only services while that connection
-remains open. Subsequent WAL transactions can run alongside service readers.
-The report separates `reclassified_rows` and `reclassified_editions` from full
-metadata resolution in `resolved_rows`.
-
-Reclassification requires current recipe bookkeeping and the exact recorded
-immutable inputs. Incremental builds use a fresh full build when their previous
-inputs or recipe are incompatible.
-
-
-
-With identical inputs, OUT reuses the previous immutable file without resolving
-ISBNs or copying it. Changed builds publish a small cumulative update database
-with an embedded manifest pointing to the original immutable base. Readers merge
-changed rows with the base through indexed views; deletion markers hide removed
-base rows. Subsequent updates copy only the previous update database. Integrity
-checks cover the update file, without copying or scanning the full base.
-The server reads both full snapshots and update snapshots.
-
-Keep the base at its recorded absolute path for as long as any update refers to
-it. Its size and modification time are checked when opening an update, and the
-base is opened with SQLite `mode=ro`. Bases referenced by overlays remain pinned;
-in-place maintenance operates on full databases rather than overlays. The manifest
-is published atomically inside the update database;
-there is always one base and one cumulative update, with no growing layer chain.
-The report's `file_bytes` measures the published file alone; an update also
-depends on its retained base. As cumulative changes grow, run a fresh full build
-without `--previous` to establish a new base, then update that base incrementally.
-An older answer file without build state, changed imported/description
-files, an unsupported builder recipe change, or more than 100,000 changed/affected ISBNs
-falls back to a full build. Immutable file identity includes canonical path,
-size and modification time, plus change time on Unix. Bump `RECIPE_VERSION` in
-`src/build/incremental.rs` when resolution or candidate rules change.
-The report's `mode`, `resolved_rows` and `reused_rows` distinguish these paths.
-
-## Serve and activate
-
-```sh
-BOKHEIM_METADATA_ANSWERS=answers-2026-09-30.sqlite \
-BOKHEIM_METADATA_DEMAND=demand.sqlite \
-metadata-server serve
-```
-
-`BOKHEIM_METADATA_BIND` defaults to `127.0.0.1:8091`. A non-loopback bind requires
-`BOKHEIM_METADATA_ALLOW_PUBLIC_HTTP=true`; production uses a TLS reverse proxy.
-The answer file opens read-only, validates its manifest and tables at startup,
-and remains pinned for the lifetime of the process. To activate a completed
-build, atomically replace the `answers-current.sqlite` symlink and restart
-`bokheim-metadata.service`. Existing readers continue using their previous file.
-Keep the previous dated file for rollback.
-
-Code-only deployments reuse `answers-current.sqlite`; they do not run a build:
-
-```sh
-servers/metadata/deploy/deploy-code.sh /path/to/metadata-server /path/to/taxonomy.sqlite3
-```
-
-Run this on the production host after uploading the compiled server. It shares
-the release lock and invokes the existing activation helper with its health,
-book endpoint and CORS checks.
-
-The service template enables work lookup through
-`/home/johan/data/openlibrary/works-current.sqlite`; point this symlink at the
-immutable import with the matching dump date and built work indexes. The
-activation helper installs the runtime taxonomy alongside the server and rolls
-both back together on failure. After updating these deployment scripts or the
-service template, run `provision-metadata-deploy.sh` as root once to refresh the
-installed helper and template before deploying.
-
-Schema-1 answer overlays need a separate schema-2 copy for typed classification
-provenance. The converter keeps the immutable base and previous overlay intact:
-
-```sh
-python3 servers/metadata/deploy/upgrade-answer-schema.py answers-current.sqlite /path/to/fresh-release/answers.sqlite3
-```
-
-After readiness checks pass, put the new absolute snapshot path in the staged
-`metadata-incoming/answers-path.txt`. The activation helper accepts snapshots
-under `/home/johan/data/openlibrary/v3/releases/RELEASE/answers.sqlite3` and
-switches the current link with the server, restoring both on activation failure.
-
-Subject enrichment policy `books_v26` prefers exact-edition LCC, then the
-matched work's explicitly declared LCC, then sibling-edition evidence. A
-record with any `manual:*` subject assignment or exclusion keeps its subjects;
-automatic subject classification and heading recovery are skipped. Other
-enrichment, such as author identities and covers, can still run. A
-non-manual record has old borrowed classifications (including LCC, BISAC and DDC) and previous automatic subtree decisions
-removed before lookup, so those saved results cannot prevent reevaluation or
-accumulate stale assignments. A
-title/author match checks the matching works' declared codes before pooling
-candidate edition classifications. Publisher and year must both agree for a
-title match to prefer a uniquely identified edition over work codes; the EPUB
-creation year alone does not establish an edition. A work match supplies subjects without
-attaching an arbitrary edition ISBN. Declared-work subjects retain the Open
-Library work URL in their identifier and use the distinct source
-`openlibrary:metadata:declared-work`. Cached ISBN answers apply the same priority
-when read, preserving exact-edition LCC and replacing pooled work codes when
-declared work codes exist. When no declared work code exists, inherited LCC in
-old ISBN answers cannot bypass the sibling consensus lookup. Cached pooled work
-classifications in other schemes are also discarded; exact-edition codes remain.
+Lookup stages collect evidence before the returned book is merged. Subject and
+identifier projections guide later lookups. A verified edition can supply a new
+ISBN, and resolved author names guide the description query. The final merge
+applies subjects, identifiers, authors, descriptions, and recording fields in one
+place. File identifiers and publishers keep priority over recording data. A stage
+failure retains evidence from completed stages. The output policy remains
+`books_v44` because this changes the implementation, not the selection rules.
 
 Policy `books_v27` and subject matcher version 149 enforce LCC before BISAC.
 A classification that resolves to a non-root LCC subject suppresses automatic BISAC
@@ -446,19 +344,12 @@ only for returned subjects. Projection policy version 153 recomputes local assig
 independently of prepared matcher format version 151. Existing caches labeled 151,
 152, or 153 share that format and remain readable without rebuilding.
 
-New answer builds include the separate declared-work lookup in `authority_title`.
-Before activating this policy over an existing full answer database, populate it
-from the original imported dump:
-
-```sh
-metadata-server index-work-classifications core-2026-07-31.sqlite answers-current.sqlite
-```
-
-This transaction replaces only the dedicated `openlibrary_work` index rows.
-ISBN answers, edition candidates, and other authority records remain intact.
-The command requires matching dump dates and a full database rather than an
-overlay. It can run beside ordinary read-only WAL service connections. Future
-answer builds use recipe 5 and read declared work codes before consulting siblings.
+Declared work classifications are read directly from `work_classification`.
+They do not require a separate answer-table index or maintenance command.
+Work identities, including misses and ambiguity decisions, are retained for the
+rest of each book request. Description recovery reuses a completed lookup only
+when its query ID, title and author names match. A change to the author names
+requires a fresh lookup. No work results are shared between book requests.
 
 `servers/catalog/tools/rerun-title-author-subjects.py prepare` stages catalog
 entries with title/author classification provenance. It removes borrowed codes in
@@ -591,25 +482,31 @@ and `PL` select Language without guessing a specific language. Existing
 numbered selectors and narrower ranges are retained. These are taxonomy
 selector changes; original catalog subject declarations are preserved.
 
-For repeatable evaluation against the existing answers, without deploying or
+For repeatable evaluation against the source catalogue, without deploying or
 calling artwork/recording providers:
 
 ```sh
 BOKHEIM_METADATA_DEMAND=/path/to/scratch/demand.sqlite \
-metadata-server evaluate-subjects answers-current.sqlite request.json > results.json
+metadata-server evaluate-subjects /absolute/path/catalogue.sqlite request.json > results.json
 ```
 
 The evaluation command reads JSON book facts; `/v4/books` uses the generated protobuf contract. Every book must have
 `needs_cover: false` and `recording: null`; the command processes internal
-batches of eight through the same enrichment implementation. Answers open
+batches of eight through the same enrichment implementation. The catalogue opens
 read-only; use a separate scratch demand database. Measure projected subject
 placement rather than `found`, which can also mean other metadata was found.
 
-The server records valid ISBNs without LCC in `demand.sqlite`. Builds include
-these ISBNs even when they are absent from the imported dumps.
 Descriptions, author identity, ambiguity, provenance and per-book merge behavior
-stay deterministic for the same file facts and answer file. Audible discovery
-uses live requests with a six-hour bounded memory response cache. Valid Audnexus
+stay deterministic for the same file facts and catalogue.
+
+Audible discovery keeps the embedded-ID, API-search, and website-search order.
+Each stage uses one hydration and selection step. The final response reuses that
+selection. Both chapter adapters decode directly into the shared chapter model;
+Audnexus retains its stricter identity, accuracy, and child-list requirements.
+Chapter validation retains the existing size, depth, overlap, coverage, and runtime
+limits.
+
+Audible discovery uses live requests with a six-hour bounded memory response cache. Valid Audnexus
 book responses and verified accurate chapter timelines persist permanently in
 the `audnexus_response` table in `BOKHEIM_METADATA_DEMAND` (normally `demand.sqlite`).
 The full URL identifies a response, including its ASIN, region and endpoint.
@@ -618,7 +515,7 @@ Cache hits bypass network pacing and recheck the recording identity and chapter
 validation before use. Invalid book responses, inaccurate or incomplete chapter
 timelines, and failed requests are not saved.
 Only requested responses are loaded into memory; the cache survives service
-restarts and answer snapshot upgrades. Include this database in backups.
+restarts and catalogue updates. Include this database in backups.
 SQLite operations run on blocking workers. Artwork lookup also reuses saved
 Audnexus book metadata. No new environment variable or external database is needed.
 
@@ -679,39 +576,3 @@ The schema is generated at `shared/metadata-contract/src/books/books.proto`.
 Routes: `/v4/books`, `/v3/covers/{id}`, `/health`,
 `/health/descriptions`, and `/internal/operations`. Operations reports the books
 endpoint counters and processing totals; it has no duplicate service counters.
-
-## Retired metadata crawler
-
-The LC/LibraryThing crawler and its `crawl` command have been removed. New builds
-omit the `wanted` queue and its indexes. Existing full and overlay answer files
-remain readable; their legacy queue tables are ignored.
-
-To retire an existing installation and update its deployment helper:
-
-```sh
-sudo bash servers/metadata/deploy/remove-crawler.sh
-```
-
-The script disables and removes `bokheim-metadata-crawl.service` and its release
-template. It leaves the metadata API running and preserves
-`/var/lib/bokheim-metadata-crawl/provider.sqlite` and existing credentials.
-Archived results can still be passed as the optional provider input to `build`
-or `reclassify`. The provisioner also performs this cleanup, and deployments
-install and start only `bokheim-metadata.service`.
-
-## Verification
-
-```sh
-cargo test -p metadata-server -p metadata-contract
-# Python extraction tests also require indexed_bzip2 and the system zstd command.
-python3 -m unittest discover -s servers/metadata -p 'test_*.py'
-```
-
-Resolution fixtures build answer files, read them through the server, and compare
-with the original resolver as a test-only oracle. HTTP and Audible tests use
-local mock servers. Additional tests cover archived provider merges, description
-sharing, demand updates, read-only serving after source removal and snapshot
-replacement.
-Before production activation, compare `/v4/books` over representative production
-file facts against the previous release and record full-build timing and size.
-Production data is not part of the repository.

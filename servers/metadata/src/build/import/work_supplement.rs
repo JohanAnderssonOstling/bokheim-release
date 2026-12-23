@@ -1,6 +1,8 @@
-use crate::{error, open_library_id, params, valid_open_library_description, BTreeSet, DescriptionWorkRecord, MetadataError, Path, SystemTime, DESCRIPTION_BUILDER_VERSION, DESCRIPTION_SCHEMA_VERSION, UNIX_EPOCH};
 use super::pipeline::read_open_library_resumable;
 use super::sidecar::{SidecarBuilder, SidecarSpec};
+use crate::build::{valid_open_library_description, DescriptionWorkRecord};
+use crate::build::{DESCRIPTION_BUILDER_VERSION, DESCRIPTION_SCHEMA_VERSION};
+use crate::{error, open_library_id, params, BTreeSet, MetadataError, Path, SystemTime, UNIX_EPOCH};
 
 /// Builds an immutable Open Library work-description sidecar without
 /// rebuilding the ISBN, edition, author, or classification snapshot.

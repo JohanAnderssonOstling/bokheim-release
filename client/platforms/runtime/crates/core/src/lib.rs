@@ -2,7 +2,6 @@
 pub mod executor;
 pub mod file_storage;
 pub mod filesystem;
-pub mod profiling;
 
 pub mod coordinator;
 

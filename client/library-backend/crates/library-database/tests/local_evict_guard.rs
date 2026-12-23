@@ -64,7 +64,7 @@ fn evicting_a_downloaded_book_without_a_server_copy_is_refused() {
 #[test]
 fn evicting_a_downloaded_book_with_a_server_copy_keeps_the_entry() {
     let (db, hash) = downloaded_book();
-    db.record_remote_asset(library_model::BlobKind::Book, &hash).unwrap();
+    db.record_remote_book(&hash).unwrap();
     assert!(db.evict_local_book(&hash).unwrap(), "a server-backed download must evict");
     assert!(!db.is_book_downloaded(&hash).unwrap(), "eviction must clear the download");
     assert!(!db.book_paths(&hash).unwrap().is_empty(), "eviction must keep the book's placements");
@@ -73,15 +73,13 @@ fn evicting_a_downloaded_book_with_a_server_copy_keeps_the_entry() {
 
 #[test]
 fn eviction_requires_current_book_presence_and_a_cover_cannot_authorize_it() {
-    use library_model::BlobKind;
-
     let (db, hash) = downloaded_book();
-    db.record_remote_asset(BlobKind::Thumbnail, &hash).unwrap();
+    db.record_server_covers(&[hash]).unwrap();
     assert!(db.check_local_book_eviction(&hash).is_err());
     assert!(db.is_book_downloaded(&hash).unwrap());
-    db.record_remote_asset(BlobKind::Book, &hash).unwrap();
+    db.record_remote_book(&hash).unwrap();
     assert!(db.check_local_book_eviction(&hash).unwrap());
-    db.forget_remote_asset(BlobKind::Book, &hash).unwrap();
+    db.forget_remote_book(&hash).unwrap();
     assert!(db.check_local_book_eviction(&hash).is_err());
     assert!(db.is_book_downloaded(&hash).unwrap());
     assert!(!db.check_local_book_eviction(&BookId::from_bytes([1; 32])).unwrap());

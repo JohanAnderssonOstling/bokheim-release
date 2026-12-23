@@ -1,7 +1,8 @@
-#![cfg(all(feature = "book-extractors", not(target_arch = "wasm32")))]
+#![cfg(not(target_arch = "wasm32"))]
 
-use std::io::{Cursor, Read};
-use thumbnail::{generate_thumbnail_with_pdf_renderer, render_pdf_cover};
+use book_model::BookFormat;
+use std::io::Cursor;
+use thumbnail::generate_thumbnail;
 
 // A red image with page margins and, optionally, a blue vector overlay.
 fn pdf(overlay: bool) -> Vec<u8> {
@@ -35,27 +36,10 @@ fn pdf(overlay: bool) -> Vec<u8> {
 }
 
 #[test]
-fn complex_pdf_uses_supplied_renderer_with_rewound_reader() {
-    let bytes = pdf(true);
-    let versions = generate_thumbnail_with_pdf_renderer("pdf", Cursor::new(bytes.clone()), |mut reader| {
-        assert_eq!(reader.position(), 0);
-        let mut received = Vec::new();
-        reader.read_to_end(&mut received)?;
-        assert_eq!(received, bytes);
-        Ok(image::RgbImage::from_pixel(600, 900, image::Rgb([0, 0, 255])))
-    })
-    .unwrap()
-    .unwrap();
-    let image = image::load_from_memory(&versions).unwrap().to_rgb8();
-    assert!(image.get_pixel(150, 240)[2] > 250);
-    assert_eq!(image::load_from_memory(&versions).unwrap().width(), 300);
-}
-
-#[test]
 fn pdfium_preserves_page_margins_and_vector_overlay() {
     for overlay in [true] {
-        let versions = generate_thumbnail_with_pdf_renderer("pdf", Cursor::new(pdf(overlay)), render_pdf_cover).unwrap().unwrap();
-        for (bytes, width, height) in [(&versions, 300, 480)] {
+        let versions = generate_thumbnail(BookFormat::Pdf, Cursor::new(pdf(overlay))).unwrap().unwrap();
+        for (bytes, width, height) in [(&versions, 300, 450)] {
             let image = image::load_from_memory(bytes).unwrap().to_rgb8();
             assert_eq!(image.dimensions(), (width, height));
             assert!(image.get_pixel(5, 5).0.iter().all(|c| *c > 250));
@@ -68,10 +52,10 @@ fn pdfium_preserves_page_margins_and_vector_overlay() {
 }
 
 #[test]
-fn simple_image_cover_bypasses_renderer() {
-    let versions = generate_thumbnail_with_pdf_renderer("pdf", Cursor::new(pdf(false)), |_| panic!("simple cover should use lopdf")).unwrap().unwrap();
+fn simple_image_cover_fills_the_card() {
+    let versions = generate_thumbnail(BookFormat::Pdf, Cursor::new(pdf(false))).unwrap().unwrap();
     let image = image::load_from_memory(&versions).unwrap().to_rgb8();
-    assert_eq!(image.dimensions(), (300, 480));
+    assert_eq!(image.dimensions(), (300, 450));
     let pixel = image.get_pixel(150, 240);
     assert!(pixel[0] > 250 && pixel[1] < 5 && pixel[2] < 5);
 }

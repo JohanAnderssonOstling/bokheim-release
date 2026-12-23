@@ -1,7 +1,7 @@
 //! Run with two SQLite paths and optional --profile. Inputs are copied from
 //! SQLite snapshots; the benchmark migrates and writes only its own copies.
 use library_database::{Database, LibraryBrowseData, catalog};
-use library_model::{BrowseBookSort, BrowseChipSort, BrowseEntry, BrowseLocation, LibraryBrowseQuery, ROOT_DIR_ID};
+use library_model::{BrowseBookSort, BrowseChipSort, BrowseEntry, BrowseLocation, HomeShelf, LibraryBrowseQuery, ROOT_DIR_ID};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use std::hint::black_box;
@@ -93,7 +93,7 @@ fn measure<T: Rows>(case: String, profile: bool, mut run: impl FnMut() -> T) -> 
 }
 
 fn query(location: BrowseLocation) -> LibraryBrowseQuery {
-    LibraryBrowseQuery { location, search: String::new(), file_types: vec![], languages: vec![], chip_sort: BrowseChipSort::DefaultOrder, book_sort: BrowseBookSort::DefaultOrder, hide_finished: false, downloaded_only: false }
+    LibraryBrowseQuery { location, search: String::new(), file_types: vec![], languages: vec![], chip_sort: BrowseChipSort::Alphabetical, book_sort: BrowseBookSort::Alphabetical, hide_finished: false, downloaded_only: false }
 }
 
 fn main() {
@@ -120,7 +120,7 @@ fn main() {
     drop(catalog_counts);
     let root = discovery.browse(&query(BrowseLocation::Catalog(0))).unwrap();
     let biggest = root.entries.iter().filter_map(BrowseEntry::row).max_by_key(|row| row.book_count).map(|row| row.id);
-    let mut locations = vec![BrowseLocation::Catalog(0), BrowseLocation::CatalogAuthor(None), BrowseLocation::Books, BrowseLocation::Subject(0), BrowseLocation::Author(None), BrowseLocation::Folder(ROOT_DIR_ID), BrowseLocation::Home(None)];
+    let mut locations = vec![BrowseLocation::Catalog(0), BrowseLocation::CatalogAuthor(None), BrowseLocation::Books, BrowseLocation::Subject(0), BrowseLocation::Author(None), BrowseLocation::Collection(None), BrowseLocation::Folder(ROOT_DIR_ID), BrowseLocation::Home(HomeShelf::RecentlyRead)];
     if let Some(biggest) = biggest {
         locations.insert(1, biggest);
     }

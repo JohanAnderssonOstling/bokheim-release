@@ -7,7 +7,7 @@ edition = "2024"
 default = ["native-audio", "image-zoom"]
 image-zoom = ["ui-components/canvas"]
 native-audio = ["audiobook-player/native-rodio"]
-native-tts = ["dep:reader-speech"]
+native-tts = ["dep:reader-speech", "reader-speech/device"]
 kobo = ["mobile", "annotation-editor/kobo", "audiobook-player/kobo", "ui-components/kobo", "gpui-image-eviction/kobo"]
 mobile = ["ui-components/mobile"]
 packaged-pdfium = ["pdf-reader-core/packaged-pdfium"]
@@ -74,4 +74,4 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 zip.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-reader-speech = { path = "crates/speech", optional = true }
+reader-speech = { path = "crates/speech", optional = true, default-features = false }

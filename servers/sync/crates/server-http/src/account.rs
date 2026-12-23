@@ -1,6 +1,6 @@
 use crate::extract::{asset_error, sync_error, AuthUser};
 use crate::state::AppState;
-use account_contract::{AccountSnapshotResponse, MAX_ACCOUNT_STORAGE_BOOKS};
+use account_contract::AccountSnapshotResponse;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
@@ -28,9 +28,4 @@ pub(crate) async fn get_snapshot(State(state): State<AppState>, user: AuthUser, 
         async { state.assets.library_storage_usage(user_id).await.map_err(asset_error) },
     )?;
     server_wire_http::response(&headers, AccountSnapshotResponse { libraries, deleted_library_ids, storage, library_storage })
-}
-
-pub(crate) async fn get_book_storage(State(state): State<AppState>, user: AuthUser, headers: HeaderMap) -> Result<Response, StatusCode> {
-    let books = state.assets.book_storage_usage(&user.user_id, MAX_ACCOUNT_STORAGE_BOOKS).await.map_err(asset_error)?;
-    server_wire_http::response(&headers, books)
 }

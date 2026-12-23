@@ -447,7 +447,7 @@ impl Element for PaginatorElement {
                     let content = self.data.content.clone();
                     let paginator = self.paginator.clone();
                     window.defer(cx, move |window, cx| {
-                        let current = paginator.update(cx, |paginator, _| paginator.update_prefetched(prefetch_key)).unwrap_or(false);
+                        let current = paginator.update(cx, |paginator, cx| paginator.update_prefetched(prefetch_key, cx)).unwrap_or(false);
                         if current {
                             content.retain(range, Some(window), cx);
                         }

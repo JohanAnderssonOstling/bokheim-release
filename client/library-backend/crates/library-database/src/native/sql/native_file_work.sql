@@ -80,11 +80,6 @@ LEFT JOIN book_dir bd ON bd.book_row_id=b.row_id AND bd.dir_id=p.dir_id
 LEFT JOIN dir d ON d.id=p.dir_id
 WHERE p.content_hash=:content_hash ORDER BY p.relative_path;
 
--- name: native_request_thumbnail!
--- param: content_hash: &BookId
-INSERT INTO book_transfer(content_hash,cover_state) SELECT content_hash,'pending' FROM book WHERE content_hash=:content_hash AND deleted_at IS NULL
-ON CONFLICT(content_hash) DO UPDATE SET cover_state='pending' WHERE cover_state IS NULL OR cover_state='ready';
-
 -- name: native_record_remote_book!
 -- param: content_hash: &BookId
 INSERT INTO book_transfer(content_hash,server_has_book) SELECT content_hash,1 FROM book WHERE content_hash=:content_hash

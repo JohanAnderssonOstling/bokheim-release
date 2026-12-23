@@ -89,14 +89,16 @@ impl EpubDocument {
         let theme = components::browser_theme(cx);
         let mut overlay = div().absolute().inset_0();
         for (name, endpoint) in [("start", start), ("end", end)] {
+            if !components::uses_mobile_reader_controls(window) {
+                break;
+            }
             let Some(endpoint) = endpoint else { continue };
             overlay = overlay.child(components::reader_selection_handle(format!("epub-selection-{name}-handle"), endpoint, window, theme));
         }
         if self.touch_selection.drag.is_none()
             && let Some(selection) = view.selection_bounds()
         {
-            let bounds = selection_toolbar_bounds(selection, toolbar_size, window);
-            self.touch_selection.toolbar_bounds = Some(bounds);
+            self.touch_selection.toolbar_bounds = Some(selection_toolbar_bounds(selection, toolbar_size, window));
         }
         Some(overlay)
     }

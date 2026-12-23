@@ -326,9 +326,7 @@ where
             fingerprint: Some(verified.fingerprint),
         };
         let inspection = verified.inspect(&**host, plan).await.map_err(|error| (file.path.clone(), error))?;
-        let name = published.name.clone();
         let metadata = client_platform_runtime::executor::run_blocking(move || {
-            let _profile = client_platform_runtime::profiling::ProfileSpan::new("metadata_normalization", &name);
             inspection.map(|inspection| library_database::prepare_book_addition(&book_id, observation.format, inspection)).transpose()
         })
         .await
@@ -361,9 +359,6 @@ mod tests {
             Box::pin(async { Err("no CPU host in scanner tests".into()) })
         }
         fn request(&self, _request: cpu_contract::CpuRequest) -> client_platform_runtime::executor::BoxedBackendFuture<'_, Result<cpu_contract::CpuResponse, cpu_contract::CpuError>> {
-            Box::pin(async { Err("no CPU host in scanner tests".into()) })
-        }
-        fn generate_thumbnail(&self, _extension: String, _reader: cpu_contract::BoxedCpuReader) -> client_platform_runtime::executor::BoxedBackendFuture<'_, Result<Option<cpu_contract::ThumbnailBytes>, cpu_contract::CpuError>> {
             Box::pin(async { Err("no CPU host in scanner tests".into()) })
         }
     }
@@ -420,7 +415,7 @@ mod tests {
                 let inspected = vec![book];
                 let readable = discovery.readable;
                 assert_eq!(db.apply_filesystem_observations(&mut snapshot, &discovery, inspected, false, false, None).unwrap().result, ScanApplyResult::Applied);
-                assert_eq!(db.finish_filesystem_scan(&mut snapshot, &discovery, readable).unwrap(), ScanApplyResult::Applied);
+                assert_eq!(db.finish_filesystem_scan(&mut snapshot, &discovery, readable, &Default::default()).unwrap(), ScanApplyResult::Applied);
                 let hash = db.resolve_scanned_content(content_address::ContentHash::from(blake3::hash(b"book")), None).unwrap();
                 if remove_last_placement {
                     assert!(db.remove_book_placement(&hash, &ROOT_DIR_ID).unwrap());
@@ -446,7 +441,7 @@ mod tests {
                 assert!(failures.is_empty());
                 let readable = discovery.readable;
                 assert_eq!(reopened.apply_filesystem_observations(&mut snapshot, &discovery, inspected, false, false, None).unwrap().result, ScanApplyResult::Applied);
-                assert_eq!(reopened.finish_filesystem_scan(&mut snapshot, &discovery, readable).unwrap(), ScanApplyResult::Applied);
+                assert_eq!(reopened.finish_filesystem_scan(&mut snapshot, &discovery, readable, &Default::default()).unwrap(), ScanApplyResult::Applied);
                 assert_eq!(reopened.library_trash().unwrap().books[0].book_id, hash);
                 assert!(path.exists(), "Trash must retain the physical book");
 

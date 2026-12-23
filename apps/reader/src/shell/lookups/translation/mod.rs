@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use content_address::BookId;
 use gpui::prelude::*;
-use gpui::{Context, EventEmitter, IntoElement, Render, Task, Window, div, px, rems};
+use gpui::{AnyElement, Context, EventEmitter, IntoElement, Render, Task, Window, div, px, rems};
 use gpui_component::{IconName, Theme, popover::Popover, text::TextView};
 use language_tags::LanguageTag;
 use reader_lookups::{
@@ -126,7 +126,11 @@ impl TranslationPopup {
 }
 
 impl TranslationPopup {
-    pub(super) fn header_actions(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn target_picker(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        languages::picker(false, Some(&self.target), window, cx)
+    }
+
+    pub(super) fn header_actions(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = components::browser_theme(cx);
         let info = Popover::new("translation-info")
             .overlay_closable(!self.language_picker_open)
@@ -154,14 +158,12 @@ impl TranslationPopup {
 
 impl Render for TranslationPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let header = components::row(8.0).flex_none().child(components::row(8.0).flex_1().min_w_0().child(text!(reader::translate_to)).child(languages::picker(false, Some(&self.target), window, cx)));
         div()
             .w_full()
             .flex_none()
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(header)
             .when(self.source.is_none() && self.text.len() <= MAX_SELECTION_BYTES, |panel| panel.child(components::row(8.0).flex_none().child(text!(reader::translate_from)).child(languages::picker(true, self.source.as_ref(), window, cx))))
             .child({
                 let results = div().id("translation-results").flex().flex_col().gap(px(8.0));

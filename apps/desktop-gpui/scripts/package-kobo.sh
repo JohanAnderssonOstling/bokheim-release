@@ -30,14 +30,15 @@ case "$KOBO_CPU_PROFILE" in
         ;;
 esac
 
-# Use every available core for Rust and native dependency builds unless the
-# caller explicitly chooses a different job limit.
-CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-$(nproc)}
+# Limit Rust and native builds to 13 jobs unless the caller sets a limit.
+CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-13}
+KOBO_BUILD_PROFILE=${KOBO_BUILD_PROFILE:-release-dev}
 export CARGO_BUILD_JOBS
 
 CROSS=$(KOBO_CFLAGS="$KOBO_CFLAGS" sh "$SCRIPT_DIR/prepare-kobo-toolchain.sh")
 SYSROOT=$("$CROSS-gcc" -print-sysroot)
 python3 "$REPO_ROOT/shared/pdfium/prepare.py" --target armv7-unknown-linux-gnueabihf >&2
+mkdir -p "$OUTPUT"
 
 # The firmware's libc is older than current Rust's needs. Use the bundled
 # loader and libraries only for this executable; Nickel keeps its own runtime.
@@ -45,6 +46,9 @@ KOBO_RUSTFLAGS="$KOBO_RUSTFLAGS -C link-arg=-Wl,--dynamic-linker=/mnt/onboard/.a
 
 
 cd "$REPO_ROOT"
+while pgrep -x cargo >/dev/null || pgrep -x rustc >/dev/null; do
+    sleep 2
+done
 FBINK_LIB_DIR="$FBINK_RELEASE" \
 RUSTFLAGS="$KOBO_RUSTFLAGS" \
 CFLAGS_armv7_unknown_linux_gnueabihf="$KOBO_CFLAGS" \
@@ -52,11 +56,10 @@ CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="$CROSS-gcc" \
 CC_armv7_unknown_linux_gnueabihf="$CROSS-gcc" \
 CXX_armv7_unknown_linux_gnueabihf="$CROSS-g++" \
 AR_armv7_unknown_linux_gnueabihf="$CROSS-ar" \
-CARGO_PROFILE_RELEASE_LTO=thin \
 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
 CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" \
 CARGO_PROFILE_RELEASE_DEBUG=0 \
-python3 scripts/ci/build-native.py cargo build --release --target-dir "$BUILD_TARGET" --target armv7-unknown-linux-gnueabihf \
+python3 scripts/ci/build-native.py cargo build --profile "$KOBO_BUILD_PROFILE" --target-dir "$BUILD_TARGET" --target armv7-unknown-linux-gnueabihf \
     --config 'profile.release.package.gpui-component.codegen-units=16' \
     --config 'profile.release.package.browser-ui.codegen-units=16' \
     --config 'profile.release.package.reader-ui.codegen-units=16' \
@@ -74,9 +77,9 @@ cp "$REPO_ROOT/apps/desktop-gpui/kobo/nickelmenu-install/"* "$APP/nickelmenu-ins
 mkdir -p "$APP/command-shims"
 cp "$REPO_ROOT/apps/desktop-gpui/kobo/command-shims/bluetoothctl" "$APP/command-shims/bluetoothctl"
 cp "$REPO_ROOT/apps/desktop-gpui/kobo/command-timeout.sh" "$APP/command-timeout.sh"
-cp "$BUILD_TARGET/armv7-unknown-linux-gnueabihf/release/desktop-gpui-kobo" "$APP/desktop-gpui-kobo"
-cp "$BUILD_TARGET/armv7-unknown-linux-gnueabihf/release/taxonomy.sqlite3" "$APP/taxonomy.sqlite3"
-cp -R "$BUILD_TARGET/armv7-unknown-linux-gnueabihf/release/fonts" "$APP/fonts"
+cp "$BUILD_TARGET/armv7-unknown-linux-gnueabihf/$KOBO_BUILD_PROFILE/desktop-gpui-kobo" "$APP/desktop-gpui-kobo"
+cp "$BUILD_TARGET/armv7-unknown-linux-gnueabihf/$KOBO_BUILD_PROFILE/taxonomy.sqlite3" "$APP/taxonomy.sqlite3"
+cp -R "$BUILD_TARGET/armv7-unknown-linux-gnueabihf/$KOBO_BUILD_PROFILE/fonts" "$APP/fonts"
 # RPATH also covers libraries loaded by PDFium. RUNPATH only covers direct
 # dependencies, and exporting LD_LIBRARY_PATH would affect firmware subprocesses.
 if ! "$CROSS-readelf" -d "$APP/desktop-gpui-kobo" | grep -F '(RPATH)' | grep -Fq '[$ORIGIN/runtime]'; then
@@ -107,6 +110,7 @@ for name, spec in json.loads((root / 'apps/desktop-gpui/kobo/sources.json').read
 PY_SOURCES
 cp "$REPO_ROOT/apps/desktop-gpui/kobo/run.sh" "$APP/run.sh"
 cp "$REPO_ROOT/apps/desktop-gpui/kobo/update-recovery.sh" "$APP/update-recovery.sh"
+cp "$REPO_ROOT/apps/desktop-gpui/kobo/usb-storage.sh" "$APP/usb-storage.sh"
 cp "$REPO_ROOT/apps/desktop-gpui/kobo/wifi-power.sh" "$APP/wifi-power.sh"
 cp "$REPO_ROOT/apps/desktop-gpui/kobo/run-monitored.sh" "$APP/run-monitored.sh"
 cp "$REPO_ROOT/apps/desktop-gpui/kobo/monitor-nickel.sh" "$APP/monitor-nickel.sh"
@@ -115,13 +119,13 @@ cp "$REPO_ROOT/apps/desktop-gpui/kobo/nickelmenu" "$STAGE/.adds/nm/desktop-gpui-
 mkdir -p "$APP/nickelmenu-icons"
 cp "$REPO_ROOT/apps/ui/design-tokens/assets/icon/bokheim-kobo.png" "$APP/nickelmenu-icons/bokheim.png"
 cp "$REPO_ROOT/apps/ui/design-tokens/assets/icon/bokheim-kobo-active.png" "$APP/nickelmenu-icons/bokheim-active.png"
-chmod +x "$APP/desktop-gpui-kobo" "$APP/fbink" "$APP/run.sh" "$APP/run-monitored.sh" "$APP/monitor-nickel.sh" "$APP/probe-kobo-audio.sh" "$APP/update-recovery.sh"
+chmod +x "$APP/desktop-gpui-kobo" "$APP/fbink" "$APP/run.sh" "$APP/run-monitored.sh" "$APP/monitor-nickel.sh" "$APP/probe-kobo-audio.sh" "$APP/update-recovery.sh" "$APP/usb-storage.sh"
 chmod +x "$APP/command-shims/bluetoothctl" "$APP/command-timeout.sh"
 KOBO_VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$REPO_ROOT/apps/desktop-gpui/Cargo.toml" | head -n 1)
-printf 'Bokheim shared GPUI UI for Kobo\nVersion: %s\nBuilt: %s\nTarget: armv7-unknown-linux-gnueabihf\nPDFium: 7961 (ARM glibc)\nRuntime: glibc 2.23 (Linux 2.6.32 baseline)\nCPU profile: %s\nRust flags: %s\nC flags: %s\nLTO: thin\nCodegen units: 1\n' \
-    "$KOBO_VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$KOBO_CPU_PROFILE" "$KOBO_RUSTFLAGS" "$KOBO_CFLAGS" >"$APP/BUILD-INFO.txt"
+printf 'Bokheim shared GPUI UI for Kobo\nVersion: %s\nBuilt: %s\nTarget: armv7-unknown-linux-gnueabihf\nPDFium: 7961 (ARM glibc)\nRuntime: glibc 2.23 (Linux 2.6.32 baseline)\nCPU profile: %s\nRust flags: %s\nC flags: %s\nBuild profile: %s\n' \
+    "$KOBO_VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$KOBO_CPU_PROFILE" "$KOBO_RUSTFLAGS" "$KOBO_CFLAGS" "$KOBO_BUILD_PROFILE" >"$APP/BUILD-INFO.txt"
 if [ "$KOBO_CPU_PROFILE" = generic ]; then
-    printf 'Supported model IDs: %s\n' "$(cargo run --release --quiet -p kobo-profile --example devices -- --ids)" >>"$APP/BUILD-INFO.txt"
+    printf 'Supported model IDs: %s\n' "$(cargo run --profile release-dev --quiet -p kobo-profile --example devices -- --ids)" >>"$APP/BUILD-INFO.txt"
 fi
 printf 'FBInk source: %s\n' 886f25f13368859ad8a899b88d04c26e19cda32e >>"$APP/BUILD-INFO.txt"
 printf 'UI crate codegen units: 16 (bounded build memory)\n' >>"$APP/BUILD-INFO.txt"

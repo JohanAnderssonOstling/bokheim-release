@@ -2,7 +2,12 @@
 use serde_json::Value;
 
 /// Catalog layout accepted by the publisher and client.
-pub const FORMAT_VERSION: u32 = 16;
+pub const FORMAT_VERSION: u32 = 18;
+
+/// Earlier layouts lack optional collections or the first publication year.
+pub fn supported_format(version: u32) -> bool {
+    matches!(version, 16 | 17 | FORMAT_VERSION)
+}
 /// Published catalog storage, also used for an empty client catalog.
 pub const SCHEMA: &str = concat!(include_str!("sql/book_metadata.sql"), "CREATE TABLE book(\n", include_str!("sql/book_columns.sql"), include_str!("catalog.sql"));
 

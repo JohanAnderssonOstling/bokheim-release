@@ -77,7 +77,7 @@ pub fn sanitize_path(path: &Path, kind: EntryType, policy: Policy) -> io::Result
             let directory = matches!(top, "runtime" | "pdfium" | "fonts" | "third-party-source" | "command-shims" | "nickelmenu-install" | "nickelmenu-icons");
             let file = matches!(
                 top,
-                "desktop-gpui-kobo" | "fbink" | "run.sh" | "run-monitored.sh" | "monitor-nickel.sh" | "wifi-power.sh" | "command-timeout.sh" | "probe-kobo-audio.sh" | "update-recovery.sh" | "BUILD-INFO.txt" | "taxonomy.sqlite3"
+                "desktop-gpui-kobo" | "fbink" | "run.sh" | "run-monitored.sh" | "monitor-nickel.sh" | "wifi-power.sh" | "command-timeout.sh" | "probe-kobo-audio.sh" | "update-recovery.sh" | "usb-storage.sh" | "BUILD-INFO.txt" | "taxonomy.sqlite3"
             ) || top.starts_with("LICENSE-");
             if !directory && (!file || relative.contains('/') || kind.is_dir()) {
                 return Err(invalid(format!("The update cannot replace {name}")));

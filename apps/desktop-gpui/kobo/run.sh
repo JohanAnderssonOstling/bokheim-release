@@ -138,7 +138,7 @@ uninstall_bokheim() {
     rm -f "$WORKDIR/desktop-gpui-kobo" "$WORKDIR/taxonomy.sqlite3" \
         "$WORKDIR/run.sh" "$WORKDIR/run-monitored.sh" "$WORKDIR/monitor-nickel.sh" \
         "$WORKDIR/wifi-power.sh" "$WORKDIR/command-timeout.sh" \
-        "$WORKDIR/probe-kobo-audio.sh" "$WORKDIR/update-recovery.sh" "$WORKDIR/BUILD-INFO.txt" \
+        "$WORKDIR/probe-kobo-audio.sh" "$WORKDIR/update-recovery.sh" "$WORKDIR/usb-storage.sh" "$WORKDIR/BUILD-INFO.txt" \
         "$WORKDIR/LICENSE-APACHE" "$WORKDIR/LICENSE-FBINK-GPLv3" \
         "$WORKDIR/LICENSE-LILEX-OFL.txt" "$WORKDIR/LICENSE-WPA-CTRL-BSL-1.0" || return 1
     rm -rf "$WORKDIR/runtime" "$WORKDIR/pdfium" "$WORKDIR/third-party-source" \
@@ -292,6 +292,19 @@ Loading...'
         printf '[%s] Possible terminating signal: %s\n' "$(date)" "$((app_status - 128))"
     fi
     sync
+    if [ -f "$BOKHEIM_KOBO_EXIT_ACTION_FILE" ] && [ "$(head -n 1 "$BOKHEIM_KOBO_EXIT_ACTION_FILE")" = usb-storage ]; then
+        # The onboard partition is unmounted while shared, so run from /tmp
+        # with no file, directory, or log descriptor left open on it.
+        rm -f "$BOKHEIM_KOBO_EXIT_ACTION_FILE"
+        if usb_storage_dir=$(mktemp -d /tmp/bokheim-usb-storage.XXXXXX) && cp "$WORKDIR/usb-storage.sh" "$WORKDIR/fbink" "$usb_storage_dir/"; then
+            trap - 0 1 2 15
+            export BOKHEIM_KOBO_RESTORE_NICKEL="$NICKEL_WAS_RUNNING"
+            cd /
+            exec /bin/sh "$usb_storage_dir/usb-storage.sh" "$WORKDIR" </dev/null >"$usb_storage_dir/log" 2>&1
+        fi
+        printf 'Could not prepare USB storage; restarting Bokheim\n'
+        printf 'restart\n' >"$BOKHEIM_KOBO_EXIT_ACTION_FILE"
+    fi
     if [ -f "$BOKHEIM_KOBO_EXIT_ACTION_FILE" ] && [ "$(head -n 1 "$BOKHEIM_KOBO_EXIT_ACTION_FILE")" = restart ]; then
         rm -f "$BOKHEIM_KOBO_EXIT_ACTION_FILE"
         trap - 0 1 2 15

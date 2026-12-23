@@ -67,7 +67,7 @@ impl BookQuery<'_> {
 
     pub(super) fn order(&self) -> String {
         let order = ordering::book_order(self.options.book_sort);
-        if self.catalog && matches!(self.options.book_sort, BrowseBookSort::Alphabetical | BrowseBookSort::DefaultOrder) { format!("(source_priority=0) DESC,{order}") } else { order }
+        if self.catalog && self.options.book_sort == BrowseBookSort::Alphabetical { format!("(source_priority=0) DESC,{order}") } else { order }
     }
 
     pub(super) fn ordered(&self) -> Result<Vec<i64>, DatabaseError> {

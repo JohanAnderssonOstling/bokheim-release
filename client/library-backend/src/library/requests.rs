@@ -27,8 +27,6 @@ pub(crate) struct LibraryRequests {
     pub sync: Notify,
     pub downloads: Notify,
     /// Book transfers run beside record sync, which never waits for them.
-    /// The inner `None` covers every book.
-    transfer_scope: Mutex<Option<Option<HashSet<BookId>>>>,
     pub transfers: Notify,
     /// Thumbnails start as soon as a book id exists, never behind sync or uploads.
     thumbnail_queue: Sender<BookId>,
@@ -39,22 +37,7 @@ pub(crate) struct LibraryRequests {
 impl LibraryRequests {
     pub fn new() -> Self {
         let (thumbnail_queue, thumbnails) = async_channel::unbounded();
-        Self { batch: Mutex::default(), sync: Notify::new(), downloads: Notify::new(), transfer_scope: Mutex::default(), transfers: Notify::new(), thumbnail_queue, thumbnails, scan: watch::channel(false).0 }
-    }
-
-    pub fn request_transfers(&self, books: Option<Vec<BookId>>) {
-        let mut scope = self.transfer_scope.lock().expect("pending transfers");
-        match (scope.as_mut(), books) {
-            (None, books) => *scope = Some(books.map(HashSet::from_iter)),
-            (Some(Some(pending)), Some(books)) => pending.extend(books),
-            (Some(pending), None) => *pending = None,
-            (Some(None), Some(_)) => {}
-        }
-        self.transfers.notify_one();
-    }
-
-    pub(super) fn take_transfers(&self) -> Option<Option<Vec<BookId>>> {
-        self.transfer_scope.lock().expect("pending transfers").take().map(|scope| scope.map(Vec::from_iter))
+        Self { batch: Mutex::default(), sync: Notify::new(), downloads: Notify::new(), transfers: Notify::new(), thumbnail_queue, thumbnails, scan: watch::channel(false).0 }
     }
 
     /// Jobs skip books whose thumbnail already exists, so duplicates are cheap.
