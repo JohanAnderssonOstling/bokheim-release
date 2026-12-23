@@ -64,8 +64,7 @@ jobs:
           if python3 scripts/ci/require-shared-tests.py "$REPORT_REPOSITORY" "$GITHUB_SHA"; then
             exit 0
           fi
-          # Keep optimized dependencies outside the checkout cleaned between jobs.
-          export CARGO_TARGET_DIR="$RUNNER_TOOL_CACHE/bokheim-shared-tests"
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/bokheim/target"
           export SYNC_E2E_BACKEND_TARGET_DIR="$CARGO_TARGET_DIR"
-          export SYNC_E2E_SERVER_TARGET_DIR="$RUNNER_TOOL_CACHE/bokheim-sync-server"
+          export SYNC_E2E_SERVER_TARGET_DIR="$GITHUB_WORKSPACE/bokheim/servers/sync/target"
           python3 scripts/ci/shared-tests.py --report "$REPORT_REPOSITORY"

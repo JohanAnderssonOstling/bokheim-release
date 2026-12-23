@@ -107,7 +107,7 @@ jobs:
         run: cargo test --release -p pdf-reader-core --test packaged_runtime
       - name: Native platform tests
         if: inputs.fixture_only != true
-        run: cargo test --release -p client-platform-native -p client-platform-desktop --features client-platform-native/websocket
+        run: cargo test --release -p client-platform-native -p client-platform-runtime --features client-platform-native/websocket,client-platform-runtime/host
       - name: Windows library paths and discovery
         if: inputs.fixture_only != true
         run: cargo test --release -p library-model -p filesystem-scanner -p audiobook-folder -p library-files --lib
@@ -122,6 +122,6 @@ jobs:
             for module in native_files activation supervisor windows_package; do
               cargo test --release -p update-client --features native-state "${module}::"
             done
-            cargo test --release -p linux-update-host windows
+            cargo test --release -p native-update-host windows
           fi
-          cargo run --release -p linux-update-host --example windows_update_trial
+          cargo run --release -p native-update-host --example windows_update_trial
