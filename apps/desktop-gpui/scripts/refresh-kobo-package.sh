@@ -16,7 +16,7 @@ cd "$REPO_ROOT"
 
 KOBO_CPU_PROFILE=generic
 export KOBO_CPU_PROFILE
-ARCHIVE=$("$SCRIPT_DIR/package-kobo.sh")
+ARCHIVE=$("$SCRIPT_DIR/package-kobo.sh" | tail -n 1)
 test -s "$ARCHIVE"
 python3 "$SCRIPT_DIR/verify-kobo-package.py" "$ARCHIVE" --multi-device
 
