@@ -110,8 +110,5 @@ impl LibraryHandle {
 }
 
 pub(in crate::library) async fn thumbnail(assets: &AssetStore, book_id: BookId) -> Result<Option<Vec<u8>>, LibraryError> {
-    if let Some(bytes) = assets.read_thumbnail(&book_id).await? {
-        return Ok(Some(bytes));
-    }
-    Ok(library_catalog::cover(book_id).await)
+    assets.read_thumbnail(&book_id).await.map_err(Into::into)
 }
