@@ -28,8 +28,14 @@ extern "C" {
     pub fn SherpaOnnxGetVersionStr() -> *const c_char;
     pub fn SherpaOnnxGetGitSha1() -> *const c_char;
     pub fn SherpaOnnxGetGitDate() -> *const c_char;
-    pub fn SherpaOnnxGetOnnxruntimeVersionStr() -> *const c_char;
     pub fn SherpaOnnxFileExists(filename: *const c_char) -> i32;
+}
+
+// With `runtime-tts` the packaged library is opened on first use, so this
+// resolves through it instead of adding a startup link dependency.
+#[cfg(not(feature = "runtime-tts"))]
+extern "C" {
+    pub fn SherpaOnnxGetOnnxruntimeVersionStr() -> *const c_char;
 }
 
 pub mod audio_tagging;

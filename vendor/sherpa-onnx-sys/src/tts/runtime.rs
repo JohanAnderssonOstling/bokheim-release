@@ -12,6 +12,7 @@ type Destroy = unsafe extern "C" fn(*const SherpaOnnxOfflineTts);
 type ModelProperty = unsafe extern "C" fn(*const SherpaOnnxOfflineTts) -> i32;
 type Generate = unsafe extern "C" fn(*const SherpaOnnxOfflineTts, *const c_char, *const SherpaOnnxGenerationConfig, SherpaOnnxGeneratedAudioProgressCallbackWithArg, *mut c_void) -> *const SherpaOnnxGeneratedAudio;
 type DestroyAudio = unsafe extern "C" fn(*const SherpaOnnxGeneratedAudio);
+type VersionString = unsafe extern "C" fn() -> *const c_char;
 
 struct Api {
     // Every function pointer, model and generated audio allocation borrows this
@@ -23,6 +24,7 @@ struct Api {
     num_speakers: ModelProperty,
     generate: Generate,
     destroy_audio: DestroyAudio,
+    onnxruntime_version: VersionString,
 }
 
 impl Api {
@@ -38,6 +40,7 @@ impl Api {
                 num_speakers: symbol(&library, b"SherpaOnnxOfflineTtsNumSpeakers\0")?,
                 generate: symbol(&library, b"SherpaOnnxOfflineTtsGenerateWithConfig\0")?,
                 destroy_audio: symbol(&library, b"SherpaOnnxDestroyOfflineTtsGeneratedAudio\0")?,
+                onnxruntime_version: symbol(&library, b"SherpaOnnxGetOnnxruntimeVersionStr\0")?,
                 _library: library,
             })
         }
@@ -104,6 +107,14 @@ pub unsafe fn SherpaOnnxOfflineTtsGenerateWithConfig(
 
 pub unsafe fn SherpaOnnxDestroyOfflineTtsGeneratedAudio(audio: *const SherpaOnnxGeneratedAudio) {
     unsafe { (loaded().destroy_audio)(audio) }
+}
+
+/// An empty string when the runtime cannot be loaded, so callers never see null.
+pub unsafe fn SherpaOnnxGetOnnxruntimeVersionStr() -> *const c_char {
+    match load() {
+        Ok(api) => unsafe { (api.onnxruntime_version)() },
+        Err(_) => c"".as_ptr(),
+    }
 }
 
 #[cfg(test)]
