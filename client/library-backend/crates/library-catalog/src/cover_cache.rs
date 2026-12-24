@@ -4,7 +4,7 @@ use client_platform_runtime::file_storage as files;
 use library_model::CardKey;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::Ordering, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::COVER_GENERATION;
@@ -15,33 +15,51 @@ pub(super) type Address = (String, CardKey);
 
 #[derive(Default)]
 pub(super) struct CoverCache {
-    missing: Mutex<HashSet<Address>>,
+    // Bumped by `clear`; the state forgets its missing covers when it next sees a new value.
+    cleared: AtomicU64,
     // Serialize file reads, publication and artwork replacement.
-    directory: AsyncMutex<Option<PathBuf>>,
+    state: AsyncMutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    directory: Option<PathBuf>,
+    missing: HashSet<Address>,
+    cleared: u64,
+}
+
+impl State {
+    fn missing(&mut self, cleared: u64) -> &mut HashSet<Address> {
+        if self.cleared != cleared {
+            self.missing.clear();
+            self.cleared = cleared;
+        }
+        &mut self.missing
+    }
 }
 
 impl CoverCache {
     pub(super) async fn configure(&self, path: &Path) {
-        let mut directory = self.directory.lock().await;
-        self.clear();
-        *directory = Some(path.to_owned());
+        let mut state = self.state.lock().await;
+        state.missing(self.cleared.fetch_add(1, Ordering::SeqCst) + 1);
+        state.directory = Some(path.to_owned());
     }
 
     pub(super) fn clear(&self) {
-        self.missing.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.cleared.fetch_add(1, Ordering::SeqCst);
     }
 
     pub(super) async fn get(&self, address: &Address) -> Option<Option<Vec<u8>>> {
-        if self.missing.lock().unwrap_or_else(PoisonError::into_inner).contains(address) {
+        let mut state = self.state.lock().await;
+        if state.missing(self.cleared.load(Ordering::SeqCst)).contains(address) {
             return Some(None);
         }
-        let mut directory = self.directory.lock().await;
-        let path = directory.as_ref()?.join(Self::name(address));
+        let path = state.directory.as_ref()?.join(Self::name(address));
         match files::read(&path).await {
             Ok(cover) => cover.map(Some),
             Err(error) => {
                 log::warn!("Catalog cover disk cache disabled: {error}");
-                *directory = None;
+                state.directory = None;
                 None
             }
         }
@@ -59,12 +77,12 @@ impl CoverCache {
         // An admitted write retains its lock until the file is complete,
         // even if the requesting view is closed in the meantime.
         let _ = submit(self, async move {
-            let mut directory = self.directory.lock().await;
+            let mut state = self.state.lock().await;
             let generation = {
-                let mut missing = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
                 if COVER_GENERATION.load(Ordering::SeqCst) != generation {
                     return;
                 }
+                let missing = state.missing(self.cleared.load(Ordering::SeqCst));
                 missing.remove(&address);
                 if cover.is_none() {
                     if missing.len() >= MAX_MISSING_COVERS {
@@ -75,12 +93,12 @@ impl CoverCache {
                 }
                 if replace { COVER_GENERATION.fetch_add(1, Ordering::SeqCst).wrapping_add(1) } else { generation }
             };
-            let (Some(root), Some(bytes)) = (directory.as_ref(), cover) else { return };
+            let (Some(root), Some(bytes)) = (state.directory.as_ref(), cover) else { return };
             let path = root.join(Self::name(&address));
             if replace {
                 if let Err(error) = files::remove_file(&path).await {
                     log::warn!("Catalog cover disk cache disabled after invalidation failed: {error}");
-                    *directory = None;
+                    state.directory = None;
                     return;
                 }
             }
