@@ -134,7 +134,7 @@ impl SectionCard {
         let parent = &self.parent;
         let author = is_author_heading(parent.id);
         let remote = matches!(parent.id, BrowseLocation::RemoteCatalog(_));
-        let count = (!remote && !empty_container).then_some(parent.book_count);
+        let count = (!remote).then_some(parent.book_count);
         let pager = (!remote && !empty_container && !components::uses_mobile_navigation(window)).then_some(arrows);
         let location = parent.id;
         let events = self.events.clone();
