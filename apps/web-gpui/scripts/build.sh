@@ -87,7 +87,8 @@ if command -v wasm-opt >/dev/null 2>&1; then
         # Rust and wgpu emit post-MVP WebAssembly features such as SIMD and
         # bulk-memory operations. Binaryen validates inputs against MVP unless
         # their feature set is enabled explicitly.
-        BINARYEN_CORES="${BINARYEN_CORES:-13}" wasm-opt --all-features -Oz "$wasm" -o "${wasm}.optimized"
+        # Compact imports are in --all-features but unsupported by most mobile browsers.
+        BINARYEN_CORES="${BINARYEN_CORES:-13}" wasm-opt --all-features --disable-compact-imports -Oz "$wasm" -o "${wasm}.optimized"
         mv "${wasm}.optimized" "$wasm"
     done
 else
